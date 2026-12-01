@@ -13,7 +13,7 @@ echo "== Environnement Python (dossier venv)"
 python3 -m venv venv
 venv/bin/pip install --upgrade pip
 venv/bin/pip install -r requirements.txt
-venv/bin/python -c "import flask, serial, cv2, rapidocr_onnxruntime; print('Dépendances OK')"
+venv/bin/python -c "import flask, serial, cv2, rapidocr_onnxruntime, waitress; print('Dépendances OK')"
 
 echo "== Droits sur le lecteur RFID et la caméra"
 RELOG=0

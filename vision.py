@@ -11,21 +11,30 @@ on_bib(numero, instant) pour chaque lecture confirmée.
 import glob
 import os
 import re
+import sys
 import threading
 import time
 
 import cv2
 import numpy as np
 
-CAMERA_INDEX = None       # None = première caméra USB trouvée ; sinon 0, 1… ou '/dev/videoX'
+import config
+
+try:   # pas d'avertissements OpenCV répétés quand la caméra est débranchée
+    cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
+except AttributeError:
+    pass
+
+# Les réglages marqués « config.ini » se changent dans config.ini, sans toucher au code.
+CAMERA_INDEX = config.get_camera()   # config.ini : None = auto ; sinon 0, 1… ou '/dev/videoX'
 FRAME_WIDTH = 1280
 FRAME_HEIGHT = 720
 OCR_WIDTH = 960           # l'image est réduite à cette largeur avant OCR (plus rapide)
-ROI = None                # zone analysée (x, y, largeur, hauteur) ; None = image entière
+ROI = config.get_roi()    # config.ini : zone analysée (x, y, largeur, hauteur) ; None = image entière
 OCR_MIN_SCORE = 0.70      # confiance minimale de l'OCR (0 à 1)
 BIB_MIN_DIGITS = 1
 BIB_MAX_DIGITS = 5        # dossards de 1 à 99999
-CONFIRM_READS = 2         # lectures identiques nécessaires avant de compter
+CONFIRM_READS = config.get_int('camera', 'lectures_confirmation', 2)  # config.ini
 CONFIRM_WINDOW = 3.0      # ... dans cette fenêtre (secondes)
 PREVIEW_WIDTH = 640       # largeur de l'aperçu affiché dans la page
 PREVIEW_FPS = 5           # images par seconde de l'aperçu (bas pour ménager le Pi)
@@ -42,8 +51,21 @@ def find_camera():
     ses propres périphériques vidéo). On cherche donc la caméra USB par son nom."""
     if CAMERA_INDEX is not None:
         return CAMERA_INDEX
-    usb = sorted(glob.glob('/dev/v4l/by-id/usb-*-video-index0'))
-    return os.path.realpath(usb[0]) if usb else 0
+    if sys.platform.startswith('linux'):
+        usb = sorted(glob.glob('/dev/v4l/by-id/usb-*-video-index0'))
+        if usb:
+            return os.path.realpath(usb[0])
+    return 0
+
+
+def camera_backend():
+    """Pilote vidéo adapté au système : V4L2 sous Linux, DirectShow sous
+    Windows (s'ouvre vite et accepte le format MJPG des caméras USB)."""
+    if sys.platform.startswith('linux'):
+        return cv2.CAP_V4L2
+    if sys.platform == 'win32':
+        return cv2.CAP_DSHOW
+    return cv2.CAP_ANY
 
 
 def normalize_bib(value):
@@ -108,7 +130,7 @@ class Camera:
     def run(self):
         while True:
             device = find_camera()
-            cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+            cap = cv2.VideoCapture(device, camera_backend())
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
@@ -222,6 +244,20 @@ def ocr_worker(camera, on_bib, on_status):
             instant = confirmer.add(bib, frame_time)
             if instant is not None:
                 on_bib(bib, instant)
+
+
+def selftest():
+    """Vérifie que l'OCR fonctionne (modèles présents, bibliothèques chargées)
+    sur une image de dossard dessinée. Utilisé par : app --selftest"""
+    from rapidocr_onnxruntime import RapidOCR
+    img = np.full((360, 640, 3), 110, np.uint8)
+    cv2.rectangle(img, (180, 90), (460, 270), (255, 255, 255), -1)
+    cv2.putText(img, '1042', (205, 225), cv2.FONT_HERSHEY_DUPLEX, 3.0, (0, 0, 0), 7)
+    image, _, _ = prepare(img)
+    result, _ = RapidOCR()(image)
+    bibs = bibs_from_ocr(result)
+    print(f'OCR : {sorted(bibs)} (attendu : 1042)')
+    return '1042' in bibs
 
 
 def start(on_bib, on_status=lambda s: None):

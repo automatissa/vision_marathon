@@ -1,53 +1,56 @@
 # vision_marathon
 
-Chronométrage de courses (coureurs et cyclistes) sur Raspberry Pi 5, avec deux systèmes redondants :
+Chronométrage de courses (coureurs et cyclistes) avec deux systèmes redondants :
 
-- **RFID** (`app.py`) : un lecteur UHF sur `/dev/ttyUSB0` lit le badge de chaque participant.
-- **Caméra** (`vision.py`) : une caméra USB lit le numéro de dossard.
+- **RFID** : un lecteur UHF USB (R200) lit le badge de chaque participant.
+- **Caméra** : une caméra USB lit le numéro de dossard.
 
-Les deux alimentent **un seul comptage**. Si les deux voient le même passage (moins de 5 s d'écart), il ne compte qu'une fois. Si l'un des deux rate un passage, l'autre le compte quand même. Chaque passage garde sa source dans la base : `rfid`, `camera` ou `both`.
+Les deux alimentent **un seul comptage**. Si les deux voient le même passage (moins de 5 s d'écart), il ne compte qu'une fois. Si l'un des deux rate un passage, l'autre le compte quand même. Chaque passage garde sa source : `rfid`, `camera` ou `both`.
 
-## Installation sur le Raspberry Pi (une seule fois)
+Fonctionne sous **Windows**, **Linux (PC)** et **Raspberry Pi 4 / 5** (Raspberry Pi OS 64 bits).
+
+## 1. Version prête à l'emploi (sans installer Python)
+
+Télécharger l'archive de son système dans les [Releases](https://github.com/automatissa/vision_marathon/releases/latest), la décompresser et lancer `VisionMarathon` (`VisionMarathon.exe` sous Windows). Mode d'emploi détaillé : `LISEZMOI.txt` dans l'archive.
+
+## 2. Depuis le code source
+
+**Linux / Raspberry Pi**
 
 ```bash
 git clone https://github.com/automatissa/vision_marathon.git
 cd vision_marathon
-./install.sh
-```
-
-Si le script le demande, redémarrer le Pi (`sudo reboot`).
-
-## Lancement
-
-```bash
-cd vision_marathon
+./install.sh      # une seule fois
 ./start.sh
 ```
 
-Le script indique si le lecteur RFID et la caméra sont détectés. Ouvrir ensuite http://127.0.0.1:5000 (course) et http://127.0.0.1:5000/inscription (inscriptions). `Ctrl+C` pour arrêter.
+**Windows** (Python 3.12 installé depuis [python.org](https://www.python.org/downloads/)) : télécharger le code, puis double-cliquer sur `install.bat` (une seule fois), puis sur `start.bat`.
 
-## Mise à jour
+Le navigateur s'ouvre sur http://127.0.0.1:5000 (course) ; les inscriptions sont sur http://127.0.0.1:5000/inscription.
 
-```bash
-cd vision_marathon
-git pull
-./install.sh
-```
+Vérifier une installation sans matériel : `python app.py --selftest`.
 
-## Inscription
+## Réglages : `config.ini`
 
-Pour chaque participant : scanner son badge, saisir son nom **et son numéro de dossard**. Sans dossard, la caméra ne peut pas le compter (le RFID fonctionne toujours).
-
-## Réglages caméra (en haut de `vision.py`)
+Créé au premier lancement, à côté de l'application. Modifier puis relancer.
 
 | Réglage | Rôle |
 |---|---|
-| `CAMERA_INDEX` | `None` = première caméra USB trouvée automatiquement. Sinon `0`, `1`… ou `'/dev/videoX'` |
-| `ROI` | zone de l'image à analyser `(x, y, largeur, hauteur)`. La limiter au passage des dossards rend l'OCR plus rapide et plus fiable. |
-| `OCR_WIDTH` | largeur de l'image envoyée à l'OCR. Plus petit = plus rapide, mais les petits dossards deviennent illisibles. |
-| `CONFIRM_READS` / `CONFIRM_WINDOW` | nombre de lectures identiques nécessaires avant de compter. Pour des cyclistes rapides, passer `CONFIRM_READS` à `1`. |
-| `OCR_MIN_SCORE` | confiance minimale de l'OCR |
+| `hote` | `127.0.0.1` = cet ordinateur seulement ; `0.0.0.0` = accessible depuis le réseau (téléphone, autre PC) |
+| `port` | port de la page web (5000) |
+| `ouvrir_navigateur` | ouvrir le navigateur au lancement (`oui` / `non`) |
+| `port_serie` | `auto`, ou `COM3` (Windows), `/dev/ttyUSB0` (Linux) |
+| `camera` | `auto`, ou `0`, `1`… (sur un PC portable, `1` est souvent la caméra USB) |
+| `lectures_confirmation` | lectures identiques avant de compter un dossard (`1` pour des cyclistes rapides) |
+| `zone` | zone de l'image analysée `x,y,largeur,hauteur`, vide = image entière |
 
-Conseils : placer la caméra pour que le dossard fasse au moins 80 pixels de haut dans l'image, avec un bon éclairage, et un passage étroit (un ou deux participants de front).
+Conseils caméra : dossard d'au moins 80 pixels de haut dans l'image, bon éclairage, passage étroit. L'aperçu en direct de la page principale montre en vert les dossards lus.
 
-La page principale affiche l'état de la caméra et ses dernières lectures, même course arrêtée : pratique pour régler la caméra avant le départ.
+## Publier une nouvelle release
+
+```bash
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+GitHub construit alors les trois versions (Windows, Linux, Raspberry Pi), vérifie que chacune démarre et lit un dossard (`--selftest`), puis les publie dans les Releases (voir `.github/workflows/release.yml`).

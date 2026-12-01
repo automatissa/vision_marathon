@@ -1,0 +1,54 @@
+VISION MARATHON : chronométrage RFID + caméra
+=============================================
+
+Aucune installation de Python n'est nécessaire avec cette version.
+
+Matériel : un lecteur RFID USB (R200) et/ou une caméra USB.
+Les deux sont détectés automatiquement. Leur état s'affiche dans la page.
+
+
+WINDOWS
+-------
+1. Décompresse le fichier .zip (clic droit > Extraire tout).
+2. Ouvre le dossier VisionMarathon et double-clique sur VisionMarathon.exe
+3. Le navigateur s'ouvre sur http://127.0.0.1:5000
+
+- Si Windows affiche « Windows a protégé votre ordinateur » :
+  clique sur « Informations complémentaires » puis « Exécuter quand même ».
+  (L'application n'est pas signée numériquement, c'est normal.)
+- Si un message parle d'une DLL manquante (MSVCP140.dll, VCRUNTIME140.dll) :
+  installe le runtime Microsoft : https://aka.ms/vs/17/release/vc_redist.x64.exe
+- Le lecteur RFID n'est pas reconnu : installe le pilote de sa puce USB
+  (souvent CH340), puis débranche et rebranche le lecteur.
+- Pour arrêter : ferme la fenêtre noire.
+
+
+LINUX (PC) ET RASPBERRY PI
+--------------------------
+Raspberry Pi : il faut Raspberry Pi OS 64 bits (Pi 4 ou Pi 5).
+
+1. Décompresse :         tar xzf VisionMarathon-*.tar.gz
+2. Une seule fois, donne l'accès au lecteur USB et à la caméra :
+                         sudo usermod -aG dialout,video $USER
+   puis redémarre :      sudo reboot
+3. Lance :               cd VisionMarathon && ./VisionMarathon
+4. Ouvre http://127.0.0.1:5000 dans le navigateur.
+
+Pour arrêter : Ctrl+C dans le terminal.
+
+
+RÉGLAGES (config.ini)
+---------------------
+Le fichier config.ini est créé à côté de l'application au premier lancement.
+On peut le modifier avec le Bloc-notes, puis relancer l'application :
+
+- hote = 0.0.0.0     pour ouvrir la page depuis un téléphone ou un autre PC
+                     du même réseau (l'adresse s'affiche au lancement)
+- port_serie = COM3  si le lecteur RFID n'est pas trouvé automatiquement
+- camera = 1         sur un PC portable, si l'aperçu montre la webcam intégrée
+                     au lieu de la caméra USB
+- lectures_confirmation = 1   pour des cyclistes très rapides
+
+Les données (participants, passages) sont dans competition.db, au même endroit.
+Pour mettre à jour l'application, garde ces deux fichiers et copie-les dans le
+nouveau dossier.

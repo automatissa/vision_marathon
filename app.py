@@ -2,26 +2,34 @@ import time
 import threading
 import sqlite3
 import secrets
+import os
+import sys
+import webbrowser
 from collections import deque
 from datetime import datetime
-from pathlib import Path
 
 import serial
+from serial.tools import list_ports
 from flask import Flask, Response, jsonify, render_template, render_template_string, request
 
+import config
 import vision
 from vision import normalize_bib
 
-PORT = '/dev/ttyUSB0'
+PORT_SETTING = config.get('rfid', 'port_serie') or 'auto'   # config.ini
+# Puces USB-série courantes des lecteurs RFID (VID, PID) : CH340, CH9102,
+# CP2102, FTDI FT232R / FT231X, PL2303.
+USB_SERIAL_IDS = {(0x1A86, 0x7523), (0x1A86, 0x55D4), (0x10C4, 0xEA60),
+                  (0x0403, 0x6001), (0x0403, 0x6015), (0x067B, 0x2303)}
 BAUDRATE = 115200
 COMMAND = bytes.fromhex('AA 00 22 00 00 22 DD')
 MIN_LAP_SECONDS = 10.0  # Durée minimale entre deux tours après le premier
 ABSENCE_SECONDS = 2.0   # Absence nécessaire avant un nouveau passage
 POLL_SECONDS = 0.10  # Interrogation toutes les 100 ms (au lieu de 250 ms)
 MERGE_SECONDS = 5.0  # RFID et caméra à moins de 5 s d'écart = même passage
-DB_PATH = Path(__file__).with_name('competition.db')
+DB_PATH = config.DB_PATH
 
-app = Flask(__name__)
+app = Flask(__name__, template_folder=str(config.RESOURCE_DIR / 'templates'))
 lock = threading.RLock()
 # last_seen et armed sont indexés par (source, epc) : chaque système (RFID,
 # caméra) a sa propre détection d'absence. last_lap et laps sont communs :
@@ -220,12 +228,33 @@ def update_badge_absence():
                 state['armed'][key] = True
 
 
+def find_serial_port():
+    """Port du lecteur RFID : COM3, COM4... sous Windows, /dev/ttyUSB0 ou
+    /dev/ttyACM0 sous Linux. Retourne None si aucun lecteur USB n'est branché."""
+    if PORT_SETTING.lower() != 'auto':
+        return PORT_SETTING
+    ports = list(list_ports.comports())
+    known = sorted(p.device for p in ports if (p.vid, p.pid) in USB_SERIAL_IDS)
+    if known:
+        return known[0]
+    # Sinon, n'importe quel port série USB (les ports Bluetooth et le port
+    # série interne du Raspberry Pi n'ont pas d'identifiant USB : ignorés).
+    usb = sorted(p.device for p in ports if p.vid is not None)
+    return usb[0] if usb else None
+
+
 def reader_worker():
     while True:
+        port = find_serial_port()
+        if port is None:
+            with lock:
+                state['reader'] = 'Non trouvé : branche le lecteur RFID en USB'
+            time.sleep(2)
+            continue
         try:
-            with serial.Serial(PORT, BAUDRATE, timeout=0.02) as reader:
+            with serial.Serial(port, BAUDRATE, timeout=0.02) as reader:
                 with lock:
-                    state['reader'] = 'Connecté'
+                    state['reader'] = f'Connecté ({port})'
                 buf = bytearray()
                 while True:
                     update_badge_absence()
@@ -242,7 +271,7 @@ def reader_worker():
                                     process_epc(epc, time.monotonic())
         except (serial.SerialException, OSError) as exc:
             with lock:
-                state['reader'] = f'Déconnecté : {exc}'
+                state['reader'] = f'Déconnecté ({port}) : {exc}'
             time.sleep(2)
 
 
@@ -716,8 +745,80 @@ def delete_participant():
     return jsonify(ok=True)
 
 
-if __name__ == '__main__':
+def local_ip():
+    """Adresse de cet ordinateur sur le réseau (aucun paquet n'est envoyé)."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(('192.0.2.1', 80))
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
+def open_browser(url):
+    # Sous Linux sans écran (SSH), ne rien ouvrir : sinon un navigateur texte
+    # pourrait prendre le contrôle du terminal.
+    if sys.platform.startswith('linux') and not (
+            os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+        return
+    threading.Timer(1.5, webbrowser.open, args=(url,)).start()
+
+
+def main():
+    host = config.get('serveur', 'hote') or '127.0.0.1'
+    port = config.get_int('serveur', 'port', 5000)
+    url = f'http://127.0.0.1:{port}'
+
     connect_db().close()
     threading.Thread(target=reader_worker, daemon=True).start()
     vision.start(on_bib=process_bib, on_status=set_camera_status)
-    app.run(host='127.0.0.1', port=5000, debug=False, threaded=True)
+
+    print(f'Vision Marathon {config.VERSION}')
+    print(f'Données et réglages : {config.DATA_DIR}')
+    print(f'Ouvre {url} dans le navigateur.')
+    if host == '0.0.0.0' and local_ip():
+        print(f'Depuis un autre appareil du réseau : http://{local_ip()}:{port}')
+    print('Ferme cette fenêtre (ou Ctrl+C) pour arrêter.', flush=True)
+    if config.get_bool('serveur', 'ouvrir_navigateur'):
+        open_browser(url)
+
+    from waitress import serve                    # serveur de production (Windows et Linux)
+    serve(app, host=host, port=port, threads=16, ident='VisionMarathon')
+
+
+def selftest():
+    """Vérifie l'installation sans matériel : pages, base de données, OCR."""
+    ok = (config.RESOURCE_DIR / 'templates' / 'index.html').exists()
+    print(f'Pages web : {"OK" if ok else "MANQUANTES"}')
+    with app.test_client() as client:
+        ok &= client.get('/inscription').status_code == 200
+    ok &= vision.selftest()
+    print('AUTOTEST', 'RÉUSSI' if ok else 'ÉCHOUÉ', flush=True)
+    return ok
+
+
+if __name__ == '__main__':
+    for stream in (sys.stdout, sys.stderr):      # accents sans erreur dans la console Windows
+        try:
+            stream.reconfigure(errors='replace')
+        except (AttributeError, ValueError):
+            pass
+    if '--selftest' in sys.argv:
+        sys.exit(0 if selftest() else 1)
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except OSError as exc:
+        print(f'\nERREUR : {exc}')
+        print('Le port est peut-être déjà utilisé : l\'application tourne-t-elle déjà ?'
+              ' Sinon, change le port dans config.ini.')
+        if config.FROZEN:
+            input('Appuie sur Entrée pour fermer...')
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        if config.FROZEN:                          # garder la fenêtre ouverte pour lire l'erreur
+            input('Appuie sur Entrée pour fermer...')
+        raise
