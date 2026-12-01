@@ -27,6 +27,8 @@
     .tag.camera { background: #fdf0d5; color: #93570b; }
     .tag.both { background: #dcf5e7; color: #087443; }
     .tag.unknown { background: #fde2e1; color: #b42318; }
+    .preview { margin: 12px 0; }
+    .preview img { display: block; width: 100%; max-width: 640px; border-radius: 10px; background: #2d2d2d; aspect-ratio: 16 / 9; }
   </style>
 </head>
 <body>
@@ -58,7 +60,13 @@
   </section>
 
   <section class="panel">
-    <h2>Dernières lectures de la caméra</h2>
+    <h2>Caméra</h2>
+    <button id="preview-toggle" onclick="togglePreview()">Masquer l'aperçu</button>
+    <div id="preview-wrap" class="preview">
+      <img id="preview" alt="Aperçu de la caméra">
+    </div>
+    <p class="muted">En <span style="color:#3cc83c;font-weight:600">vert</span> : dossard lu. En gris : autre texte détecté, ignoré. En <span style="color:#0078ff;font-weight:600">bleu</span> : zone analysée (si une zone est réglée dans vision.py).</p>
+    <h3>Dernières lectures</h3>
     <div id="camera-recent" class="muted">Aucune</div>
     <p class="muted">Fonctionne aussi course arrêtée : présentez un dossard devant la caméra pour vérifier son placement.</p>
   </section>
@@ -139,6 +147,18 @@ setInterval(() => {
 }, 100);
 setInterval(refresh, 400);
 refresh();
+
+// Aperçu caméra : le flux se reconnecte tout seul si l'appli redémarre.
+let previewOn = true;
+function startPreview() { $('preview').src = '/camera.mjpg?t=' + Date.now(); }
+$('preview').onerror = () => { if (previewOn) setTimeout(startPreview, 2000); };
+function togglePreview() {
+  previewOn = !previewOn;
+  $('preview-wrap').hidden = !previewOn;
+  $('preview-toggle').textContent = previewOn ? "Masquer l'aperçu" : "Afficher l'aperçu";
+  if (previewOn) startPreview(); else $('preview').removeAttribute('src');  // coupe le flux
+}
+startPreview();
 </script>
 </body>
 </html>

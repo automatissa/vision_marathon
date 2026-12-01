@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 import serial
-from flask import Flask, jsonify, render_template, render_template_string, request
+from flask import Flask, Response, jsonify, render_template, render_template_string, request
 
 import vision
 from vision import normalize_bib
@@ -552,6 +552,18 @@ def scan_confirm():
 @app.get('/')
 def home():
     return render_template('index.html')
+
+
+@app.get('/camera.mjpg')
+def camera_stream():
+    """Aperçu vidéo en direct (MJPEG), affiché dans la page principale."""
+    def frames():
+        while True:
+            jpg = vision.preview_jpeg()
+            yield b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + jpg + b'\r\n'
+            time.sleep(1 / vision.PREVIEW_FPS)
+    return Response(frames(), mimetype='multipart/x-mixed-replace; boundary=frame',
+                    headers={'Cache-Control': 'no-store'})
 
 
 @app.get('/api/status')

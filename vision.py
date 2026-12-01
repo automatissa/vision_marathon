@@ -15,6 +15,7 @@ import threading
 import time
 
 import cv2
+import numpy as np
 
 CAMERA_INDEX = None       # None = première caméra USB trouvée ; sinon 0, 1… ou '/dev/videoX'
 FRAME_WIDTH = 1280
@@ -26,6 +27,12 @@ BIB_MIN_DIGITS = 1
 BIB_MAX_DIGITS = 5        # dossards de 1 à 99999
 CONFIRM_READS = 2         # lectures identiques nécessaires avant de compter
 CONFIRM_WINDOW = 3.0      # ... dans cette fenêtre (secondes)
+PREVIEW_WIDTH = 640       # largeur de l'aperçu affiché dans la page
+PREVIEW_FPS = 5           # images par seconde de l'aperçu (bas pour ménager le Pi)
+
+_camera = None            # caméra active, pour l'aperçu
+_overlay = {'time': 0.0, 'items': []}   # dernières détections OCR à dessiner
+_overlay_lock = threading.Lock()
 
 _DIGITS = re.compile(rf'\d{{{BIB_MIN_DIGITS},{BIB_MAX_DIGITS}}}')
 
@@ -117,6 +124,8 @@ class Camera:
                 now = time.monotonic()
                 if not ok:
                     self.on_status('Déconnectée : plus d’image')
+                    with self.cond:
+                        self.frame = None    # l'aperçu affiche « Aucune image »
                     break
                 with self.cond:
                     self.frame, self.frame_time = frame, now
@@ -132,13 +141,60 @@ class Camera:
 
 
 def prepare(frame):
+    """Retourne (image pour l'OCR, échelle, décalage) : l'échelle et le décalage
+    servent à replacer les détections sur l'image complète pour l'aperçu."""
+    ox = oy = 0
     if ROI is not None:
-        x, y, w, h = ROI
-        frame = frame[y:y + h, x:x + w]
+        ox, oy, w, h = ROI
+        frame = frame[oy:oy + h, ox:ox + w]
     height, width = frame.shape[:2]
+    scale = 1.0
     if width > OCR_WIDTH:
+        scale = width / OCR_WIDTH
         frame = cv2.resize(frame, (OCR_WIDTH, int(height * OCR_WIDTH / width)))
-    return frame
+    return frame, scale, (ox, oy)
+
+
+def remember_detections(result, scale, offset, frame_time):
+    """Garde les textes lus (et leur position) pour les dessiner sur l'aperçu."""
+    items = []
+    for item in result or []:
+        box, text, score = item[0], item[1], float(item[2])
+        pts = (np.array(box, dtype=np.float32) * scale + offset).astype(np.int32)
+        bib = normalize_bib(text) if score >= OCR_MIN_SCORE else None
+        items.append((pts, bib or text, bib is not None))
+    with _overlay_lock:
+        _overlay['time'], _overlay['items'] = frame_time, items
+
+
+def preview_jpeg():
+    """Image JPEG de l'aperçu : image caméra réduite, zone analysée (ROI) en
+    bleu, dossards lus en vert, autres textes détectés en gris."""
+    frame = _camera.frame if _camera is not None else None
+    if frame is None:
+        img = np.full((360, PREVIEW_WIDTH, 3), 45, np.uint8)
+        cv2.putText(img, "Aucune image", (200, 190), cv2.FONT_HERSHEY_SIMPLEX,
+                    1.0, (200, 200, 200), 2)
+    else:
+        h, w = frame.shape[:2]
+        s = PREVIEW_WIDTH / w
+        img = cv2.resize(frame, (PREVIEW_WIDTH, int(h * s)))
+        if ROI is not None:
+            x, y, rw, rh = ROI
+            cv2.rectangle(img, (int(x * s), int(y * s)),
+                          (int((x + rw) * s), int((y + rh) * s)), (255, 120, 0), 2)
+        with _overlay_lock:
+            fresh = time.monotonic() - _overlay['time'] < 1.5
+            items = list(_overlay['items']) if fresh else []
+        for pts, text, is_bib in items:
+            pts = (pts * s).astype(np.int32)
+            color = (60, 200, 60) if is_bib else (170, 170, 170)
+            cv2.polylines(img, [pts], True, color, 2)
+            x, y = pts[:, 0].min(), max(pts[:, 1].min() - 8, 16)
+            cv2.putText(img, text, (int(x), int(y)), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7, color, 2)
+    ok, buf = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+    return buf.tobytes()
 
 
 def ocr_worker(camera, on_bib, on_status):
@@ -156,10 +212,12 @@ def ocr_worker(camera, on_bib, on_status):
             continue
         last_time = frame_time
         try:
-            result, _ = engine(prepare(frame))
+            image, scale, offset = prepare(frame)
+            result, _ = engine(image)
         except Exception as exc:
             on_status(f'Erreur OCR : {exc}')
             continue
+        remember_detections(result, scale, offset, frame_time)
         for bib in bibs_from_ocr(result):
             instant = confirmer.add(bib, frame_time)
             if instant is not None:
@@ -172,7 +230,8 @@ def start(on_bib, on_status=lambda s: None):
     on_bib(dossard: str, instant: float)  instant = time.monotonic() de l'image
     on_status(texte: str)                 état de la caméra pour l'interface
     """
-    camera = Camera(on_status)
+    global _camera
+    camera = _camera = Camera(on_status)
     threading.Thread(target=camera.run, daemon=True, name='camera').start()
     threading.Thread(target=ocr_worker, args=(camera, on_bib, on_status),
                      daemon=True, name='ocr').start()
