@@ -123,12 +123,26 @@ def process_bib(bib, now):
     """Appelé par vision.py pour chaque dossard lu par la caméra."""
     with lock:
         epc = state['bib_to_epc'].get(bib)
-        state['camera_recent'].append({
-            'bib': bib, 'known': epc is not None,
-            'time': datetime.now().isoformat(timespec='seconds')})
+        if not state['running']:
+            # Course arrêtée : on reconnaît quand même les dossards inscrits,
+            # pour pouvoir tester la caméra avant le départ.
+            epc = epc or bib_owner(bib)
+        recent = state['camera_recent']
+        if not recent or recent[-1]['bib'] != bib:   # pas de doublons à la suite
+            recent.append({'bib': bib, 'known': epc is not None,
+                           'time': datetime.now().isoformat(timespec='seconds')})
         if epc is None or not state['running']:
             return
         record_detection(epc, 'camera', now)
+
+
+def bib_owner(bib):
+    db = connect_db()
+    try:
+        row = db.execute('SELECT epc FROM participants WHERE bib=?', (bib,)).fetchone()
+    finally:
+        db.close()
+    return row[0] if row else None
 
 
 def set_camera_status(text):

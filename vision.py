@@ -8,13 +8,15 @@ même passage.
 Ce module ne connaît pas la base de données : il appelle simplement
 on_bib(numero, instant) pour chaque lecture confirmée.
 """
+import glob
+import os
 import re
 import threading
 import time
 
 import cv2
 
-CAMERA_INDEX = 0          # /dev/video0 (première caméra USB)
+CAMERA_INDEX = None       # None = première caméra USB trouvée ; sinon 0, 1… ou '/dev/videoX'
 FRAME_WIDTH = 1280
 FRAME_HEIGHT = 720
 OCR_WIDTH = 960           # l'image est réduite à cette largeur avant OCR (plus rapide)
@@ -26,6 +28,15 @@ CONFIRM_READS = 2         # lectures identiques nécessaires avant de compter
 CONFIRM_WINDOW = 3.0      # ... dans cette fenêtre (secondes)
 
 _DIGITS = re.compile(rf'\d{{{BIB_MIN_DIGITS},{BIB_MAX_DIGITS}}}')
+
+
+def find_camera():
+    """Sur le Pi 5, /dev/video0 n'est pas forcément la caméra USB (le Pi crée
+    ses propres périphériques vidéo). On cherche donc la caméra USB par son nom."""
+    if CAMERA_INDEX is not None:
+        return CAMERA_INDEX
+    usb = sorted(glob.glob('/dev/v4l/by-id/usb-*-video-index0'))
+    return os.path.realpath(usb[0]) if usb else 0
 
 
 def normalize_bib(value):
@@ -89,17 +100,18 @@ class Camera:
 
     def run(self):
         while True:
-            cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_V4L2)
+            device = find_camera()
+            cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             if not cap.isOpened():
                 cap.release()
-                self.on_status(f'Déconnectée : caméra {CAMERA_INDEX} introuvable')
+                self.on_status(f'Déconnectée : caméra {device} introuvable')
                 time.sleep(2)
                 continue
-            self.on_status('Connectée')
+            self.on_status(f'Connectée ({device})')
             while True:
                 ok, frame = cap.read()
                 now = time.monotonic()

@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chronométrage RFID + Caméra</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #f4f7fb; color: #172337; margin: 0; }
+    main { max-width: 1050px; margin: 32px auto; padding: 0 18px; }
+    h1 { margin-bottom: 4px; }
+    .muted { color: #607085; }
+    .panel { background: white; border-radius: 14px; padding: 22px; margin: 18px 0; box-shadow: 0 2px 12px #17233712; }
+    .clock { font-size: 3.2rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+    button, .nav-link { border: 0; border-radius: 9px; padding: 11px 16px; background: #185abc; color: white; cursor: pointer; margin: 4px; font: inherit; }
+    .nav-link { display: inline-block; text-decoration: none; margin: 18px 0 0; }
+    button.stop { background: #b42318; }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+    table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+    td, th { text-align: left; border-bottom: 1px solid #e2e8f0; padding: 12px 8px; }
+    th { background: #f8fafc; }
+    .table-wrap { overflow-x: auto; }
+    .error { color: #b42318; }
+    .success { color: #087443; }
+    code { overflow-wrap: anywhere; }
+    .tag { display: inline-block; border-radius: 6px; padding: 2px 7px; font-size: .82rem; font-weight: 600; }
+    .tag.rfid { background: #e0ecff; color: #185abc; }
+    .tag.camera { background: #fdf0d5; color: #93570b; }
+    .tag.both { background: #dcf5e7; color: #087443; }
+    .tag.unknown { background: #fde2e1; color: #b42318; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>🏁 Chronométrage RFID + Caméra</h1>
+  <div class="muted">Départ collectif · Lecteur R200 · Lecture des dossards · Comptage des tours</div>
+  <a class="nav-link" href="/inscription">👤 Gérer les inscriptions</a>
+
+  <section class="panel">
+    <div id="reader" class="muted">Connexion au lecteur…</div>
+    <div id="camera" class="muted">Connexion à la caméra…</div>
+    <div id="clock" class="clock">00:00.00</div>
+    <div id="state">Course arrêtée</div>
+    <button id="start" onclick="action('start')">▶ Démarrer une nouvelle course</button>
+    <button id="stop" class="stop" onclick="action('stop')">■ Arrêter</button>
+    <p class="muted">Démarrer une nouvelle course efface les passages de la course précédente. Sauvegardez vos résultats avant.</p>
+    <div id="message" role="status"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Classement</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Dossard</th><th>Participant</th><th>Tours</th><th>Dernier tour</th><th>Meilleur tour</th><th>Dernier passage</th><th>Vu par</th></tr></thead>
+        <tbody id="results"></tbody>
+      </table>
+    </div>
+    <p class="muted">« Vu par » : <span class="tag rfid">RFID</span> seul, <span class="tag camera">Caméra</span> seule, <span class="tag both">Les deux</span>. Si un tour n'est vu que par un système, l'autre l'a raté.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Dernières lectures de la caméra</h2>
+    <div id="camera-recent" class="muted">Aucune</div>
+    <p class="muted">Fonctionne aussi course arrêtée : présentez un dossard devant la caméra pour vérifier son placement.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Badges inconnus détectés pendant la course</h2>
+    <div id="unknown" class="muted">Aucun</div>
+    <p class="muted">Pour enregistrer un nouveau badge, arrêtez la course puis ouvrez la page des inscriptions.</p>
+    <a class="nav-link" href="/inscription">Ouvrir les inscriptions</a>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const fmt = s => s == null ? '—' : `${Math.floor(s/3600).toString().padStart(2,'0')}:${Math.floor(s%3600/60).toString().padStart(2,'0')}:${(s%60).toFixed(2).padStart(5,'0')}`;
+let last = null, updated = performance.now();
+function message(text, error = false) {
+  $('message').textContent = text;
+  $('message').className = error ? 'error' : 'success';
+}
+async function action(verb) {
+  if (verb === 'start' && !confirm('Démarrer une nouvelle course et effacer les anciens passages ?')) return;
+  try {
+    const r = await fetch('/api/' + verb, {method:'POST'});
+    const j = await r.json();
+    message(j.error || 'Action effectuée', !r.ok);
+    await refresh();
+  } catch (e) { message(e.message, true); }
+}
+async function refresh() {
+  try {
+    const r = await fetch('/api/status');
+    if (!r.ok) throw Error('HTTP ' + r.status);
+    const j = await r.json();
+    last = j;
+    updated = performance.now();
+    $('reader').textContent = 'Lecteur : ' + j.reader;
+    $('camera').textContent = 'Caméra : ' + (j.camera || 'inconnue');
+    $('state').textContent = j.running ? 'Course en cours' : 'Course arrêtée';
+    $('start').disabled = j.running;
+    $('stop').disabled = !j.running;
+    $('results').replaceChildren();
+    for (const p of j.participants) {
+      const tr = document.createElement('tr');
+      for (const value of [p.bib || '—', p.name, p.laps, fmt(p.last_lap), fmt(p.best_lap), fmt(p.last_elapsed)]) {
+        const td = document.createElement('td');
+        td.textContent = value;
+        tr.append(td);
+      }
+      const seen = document.createElement('td');
+      const s = p.sources || {};
+      for (const [key, label] of [['rfid', 'RFID'], ['camera', 'Caméra'], ['both', 'Les deux']]) {
+        if (!s[key]) continue;
+        const tag = document.createElement('span');
+        tag.className = 'tag ' + key;
+        tag.textContent = label + ' ×' + s[key];
+        seen.append(tag, ' ');
+      }
+      if (!seen.childNodes.length) seen.textContent = '—';
+      tr.append(seen);
+      $('results').append(tr);
+    }
+    $('unknown').textContent = (j.unknown || []).join(' · ') || 'Aucun';
+    const reads = (j.camera_recent || []).slice().reverse();
+    $('camera-recent').replaceChildren();
+    if (!reads.length) $('camera-recent').textContent = 'Aucune';
+    for (const r of reads) {
+      const tag = document.createElement('span');
+      tag.className = 'tag ' + (r.known ? 'both' : 'unknown');
+      tag.textContent = r.bib + ' · ' + r.time.slice(11) + (r.known ? '' : ' (inconnu)');
+      $('camera-recent').append(tag, ' ');
+    }
+  } catch (e) {
+    $('reader').textContent = 'Erreur de connexion : ' + e.message;
+  }
+}
+setInterval(() => {
+  if (last) $('clock').textContent = fmt(last.elapsed + (last.running ? (performance.now()-updated)/1000 : 0));
+}, 100);
+setInterval(refresh, 400);
+refresh();
+</script>
+</body>
+</html>
