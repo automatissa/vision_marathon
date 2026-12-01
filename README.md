@@ -48,6 +48,8 @@ Conseils caméra : dossard d'au moins 80 pixels de haut dans l'image, bon éclai
 
 ## Publier une nouvelle release
 
+Sur GitHub : onglet **Actions** > **Release** > **Run workflow**, saisir la version (ex. `v1.1.0`) puis **Run workflow**. Ou en ligne de commande :
+
 ```bash
 git tag v1.1.0
 git push origin v1.1.0

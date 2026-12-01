@@ -1,11 +1,23 @@
 # Construit les versions prêtes à l'emploi (sans installer Python) et les publie
-# dans une Release GitHub. Se lance en poussant un tag : git tag v1.0.0 && git push origin v1.0.0
+# dans une Release GitHub.
+#   - push sur main : construction + autotest seulement (vérifie que tout marche)
+#   - publication : onglet Actions > Release > Run workflow, en saisissant la
+#     version (ex. v1.0.0) ; ou en poussant un tag : git tag v1.0.0 && git push origin v1.0.0
 name: Release
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
-  workflow_dispatch:        # lancement manuel (construction seule, sans publication)
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version à publier (ex. v1.0.0). Vide = construire sans publier.'
+        required: false
+        default: ''
+
+env:
+  VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || format('dev-{0}', github.sha) }}
 
 permissions:
   contents: write
@@ -41,7 +53,7 @@ jobs:
 
       - name: Numéro de version
         shell: bash
-        run: echo "${GITHUB_REF_NAME}" > VERSION
+        run: echo "${VERSION}" > VERSION
 
       - name: Construction
         run: pyinstaller --noconfirm vision_marathon.spec
@@ -73,7 +85,7 @@ jobs:
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || inputs.version != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -96,7 +108,9 @@ jobs:
 
           Mode d'emploi : fichier `LISEZMOI.txt` dans l'archive.
           EOF
-          gh release create "$GITHUB_REF_NAME" paquets/* \
+          # Crée aussi le tag s'il n'existe pas (publication depuis le bouton Run workflow)
+          gh release create "$VERSION" paquets/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Vision Marathon $GITHUB_REF_NAME" \
+            --target "$GITHUB_SHA" \
+            --title "Vision Marathon $VERSION" \
             --notes-file notes.md
