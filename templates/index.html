@@ -68,7 +68,7 @@
     <div id="preview-wrap" class="preview">
       <img id="preview" alt="Aperçu de la caméra">
     </div>
-    <p class="muted">En <span style="color:#3cc83c;font-weight:600">vert</span> : dossard lu. En gris : autre texte détecté, ignoré. En <span style="color:#0078ff;font-weight:600">bleu</span> : zone analysée (réglable dans <a href="/reglages">Réglages</a>).</p>
+    <p class="muted">En <span style="color:#3cc83c;font-weight:600">vert</span> : dossard inscrit lu. En <span style="color:#ff9600;font-weight:600">orange</span> : numéro lu mais pas inscrit (souvent une erreur de lecture). En gris : autre texte détecté, ignoré. En <span style="color:#0078ff;font-weight:600">bleu</span> : zone analysée (réglable dans <a href="/reglages">Réglages</a>).</p>
     <h3>Dernières lectures</h3>
     <div id="camera-recent" class="muted">Aucune</div>
     <p class="muted">Fonctionne aussi course arrêtée : présentez un dossard devant la caméra pour vérifier son placement.</p>
@@ -106,7 +106,8 @@ async function refresh() {
     last = j;
     updated = performance.now();
     $('reader').textContent = 'Lecteur : ' + j.reader;
-    $('camera').textContent = 'Caméra : ' + (j.camera || 'inconnue');
+    $('camera').textContent = 'Caméra : ' + (j.camera || 'inconnue') +
+      (j.camera_rate ? ` · ${j.camera_rate.toLocaleString('fr-FR')} images analysées/s` : '');
     $('state').textContent = j.running ? 'Course en cours' : 'Course arrêtée';
     $('start').disabled = j.running;
     $('stop').disabled = !j.running;

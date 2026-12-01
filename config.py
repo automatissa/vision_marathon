@@ -31,6 +31,7 @@ DEFAULTS = {
     ('camera', 'camera'): 'auto',
     ('camera', 'lectures_confirmation'): '2',
     ('camera', 'zone'): '',
+    ('camera', 'mode_lecture'): 'rapide',
     ('course', 'tour_minimum'): '10',
     ('course', 'absence'): '2',
     ('course', 'ignorer_depart'): '0',
@@ -58,6 +59,8 @@ camera = {camera.camera}
 lectures_confirmation = {camera.lectures_confirmation}
 ; Zone analysée : x,y,largeur,hauteur en pixels. Vide = image entière.
 zone = {camera.zone}
+; rapide (recommandé : plus d'images analysées par seconde) ou precis
+mode_lecture = {camera.mode_lecture}
 
 [course]
 ; Temps minimum entre deux tours d'un même participant (secondes)

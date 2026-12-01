@@ -43,6 +43,9 @@ RÉGLAGES
 Tout se règle dans l'application : bouton « ⚙ Réglages » en haut de la page.
 - Lecteur RFID et caméra : choix dans une liste (« Automatique » par défaut)
 - Zone analysée : se dessine directement sur l'image de la caméra
+- Mode de lecture : « Rapide » (recommandé) ou « Précis »
+- Sur l'aperçu : vert = dossard inscrit, orange = numéro lu mais pas inscrit
+  (souvent une erreur de lecture : rapprocher ou mieux éclairer le dossard)
 - Temps minimum entre deux tours, départ sur la ligne, etc.
 - Accès depuis un téléphone ou un autre PC du réseau : une case à cocher
   (l'adresse à ouvrir s'affiche), puis bouton « Redémarrer l'application »

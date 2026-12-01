@@ -165,6 +165,23 @@ def process_bib(bib, now):
         record_detection(epc, 'camera', now)
 
 
+_registered_cache = {'time': 0.0, 'bibs': set()}
+
+
+def is_registered(bib):
+    """Le dossard est-il inscrit ? (pour colorer l'aperçu ; relu toutes les 2 s)"""
+    now = time.monotonic()
+    if now - _registered_cache['time'] > 2:
+        db = connect_db()
+        try:
+            _registered_cache['bibs'] = {r[0] for r in db.execute(
+                'SELECT bib FROM participants WHERE bib IS NOT NULL')}
+        finally:
+            db.close()
+        _registered_cache['time'] = now
+    return bib in _registered_cache['bibs']
+
+
 def bib_owner(bib):
     db = connect_db()
     try:
@@ -660,7 +677,7 @@ def status():
         return jsonify(running=state['running'], elapsed=elapsed, reader=state['reader'],
                        camera=state['camera'], camera_recent=list(state['camera_recent']),
                        participants=rows, unknown=list(state['unknown'].keys())[-10:],
-                       boot_id=BOOT_ID)
+                       camera_rate=vision.ocr_rate(), boot_id=BOOT_ID)
 
 
 def fmt_time(seconds):
@@ -730,6 +747,7 @@ def current_settings():
         'port_serie': config.get('rfid', 'port_serie') or 'auto',
         'camera': config.get('camera', 'camera') or 'auto',
         'lectures_confirmation': config.get_int('camera', 'lectures_confirmation', 2),
+        'mode_lecture': vision.read_mode(),
         'zone': list(zone) if zone else None,
         'tour_minimum': min_lap_seconds(),
         'absence': absence_seconds(),
@@ -798,6 +816,9 @@ def save_settings():
         camera = str(data.get('camera') or 'auto').strip()[:200] or 'auto'
         if not (camera == 'auto' or camera.isdigit() or camera.startswith('/dev/')):
             raise ValueError('Caméra : « auto », un numéro ou un chemin /dev/...')
+        mode = str(data.get('mode_lecture') or 'rapide')
+        if mode not in vision.READ_MODES:
+            raise ValueError('Mode de lecture : rapide ou precis.')
         zone = data.get('zone')
         if zone:
             if len(zone) != 4 or any(int(v) < 0 for v in zone):
@@ -818,6 +839,7 @@ def save_settings():
         ('camera', 'camera'): camera,
         ('camera', 'lectures_confirmation'): str(reads),
         ('camera', 'zone'): ','.join(map(str, zone)) if zone else '',
+        ('camera', 'mode_lecture'): mode,
         ('course', 'tour_minimum'): _fmt_number(min_lap),
         ('course', 'absence'): _fmt_number(absence),
         ('course', 'ignorer_depart'): _fmt_number(ignore),
@@ -1003,7 +1025,7 @@ def main():
 
     connect_db().close()
     threading.Thread(target=reader_worker, daemon=True).start()
-    vision.start(on_bib=process_bib, on_status=set_camera_status)
+    vision.start(on_bib=process_bib, on_status=set_camera_status, is_registered=is_registered)
 
     print(f'Vision Marathon {config.VERSION}')
     print(f'Données et réglages : {config.DATA_DIR}')

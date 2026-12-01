@@ -35,7 +35,7 @@ Vérifier une installation sans matériel : `python app.py --selftest`.
 Tout se règle dans l'application, page **⚙ Réglages** (http://127.0.0.1:5000/reglages) :
 
 - **Lecteur RFID** : port détecté automatiquement, ou choisi dans la liste
-- **Caméra** : choix de la caméra, **zone analysée dessinée sur l'image**, lectures de confirmation
+- **Caméra** : choix de la caméra, **zone analysée dessinée sur l'image**, mode de lecture rapide / précis, lectures de confirmation (avec protection contre les erreurs de lecture à un chiffre près)
 - **Course** : temps minimum entre deux tours, absence avant un nouveau passage, départ sur la ligne ignoré
 - **Accès** : accessible depuis le réseau (téléphone, autre PC), port, ouverture du navigateur ; bouton de redémarrage
 

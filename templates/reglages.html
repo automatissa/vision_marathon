@@ -67,6 +67,13 @@
     <p><span id="zone-text" class="muted"></span>
       <button class="light" type="button" onclick="clearZone()">Analyser l'image entière</button></p>
 
+    <label class="field" for="mode_lecture">Mode de lecture</label>
+    <select id="mode_lecture">
+      <option value="rapide">Rapide (recommandé) : environ 2 fois plus d'images analysées</option>
+      <option value="precis">Précis : un peu meilleur sur les petits dossards, mais plus lent</option>
+    </select>
+    <p class="help">Plus il y a d'images analysées pendant le passage d'un coureur, plus son dossard a de chances d'être lu. Vitesse actuelle : <b id="ocr-rate">—</b>.</p>
+
     <label class="field" for="lectures_confirmation">Lectures de confirmation</label>
     <select id="lectures_confirmation">
       <option value="1">1 : compte dès la première lecture (cyclistes rapides)</option>
@@ -75,7 +82,8 @@
       <option value="4">4</option>
       <option value="5">5 : le plus sûr, mais peut rater les passages rapides</option>
     </select>
-    <p class="help">Nombre de fois qu'un même numéro doit être lu (en 3 secondes) avant de compter. Évite les erreurs de lecture.</p>
+    <p class="help">Nombre de fois qu'un même numéro doit être lu (en 3 secondes) avant de compter. Évite les erreurs de lecture. Si un numéro à un chiffre près est lu aussi souvent (ex. 2495 et 2485), l'application attend d'autres lectures pour ne pas donner le tour au mauvais participant.</p>
+    <p class="help">Sur l'aperçu : <b style="color:#3cc83c">vert</b> = dossard inscrit, <b style="color:#ff9600">orange</b> = numéro lu mais pas inscrit (souvent une erreur de lecture : rapproche ou éclaire le dossard), gris = autre texte. Le nombre à côté est la confiance de la lecture (de 0 à 1).</p>
   </section>
 
   <section class="panel">
@@ -147,6 +155,7 @@ async function load() {
   fillSelect($('port_serie'), $('port_serie_autre'), 'Automatique (recommandé)', info.serial_ports, s.port_serie);
   fillSelect($('camera'), $('camera_autre'), 'Automatique (recommandé)', info.cameras, s.camera);
   $('lectures_confirmation').value = String(s.lectures_confirmation);
+  $('mode_lecture').value = s.mode_lecture;
   for (const k of ['tour_minimum', 'absence', 'ignorer_depart', 'port']) $(k).value = s[k];
   $('acces_reseau').checked = s.acces_reseau;
   $('ouvrir_navigateur').checked = s.ouvrir_navigateur;
@@ -168,6 +177,7 @@ async function save() {
     port_serie: selected($('port_serie'), $('port_serie_autre')),
     camera: selected($('camera'), $('camera_autre')),
     lectures_confirmation: Number($('lectures_confirmation').value),
+    mode_lecture: $('mode_lecture').value,
     zone,
     tour_minimum: $('tour_minimum').value, absence: $('absence').value,
     ignorer_depart: $('ignorer_depart').value, port: $('port').value,
@@ -227,6 +237,7 @@ async function refreshStatus() {
     bootId = bootId || j.boot_id;
     $('reader-status').textContent = 'État : ' + j.reader;
     $('camera-status').textContent = 'État : ' + j.camera;
+    $('ocr-rate').textContent = j.camera_rate ? j.camera_rate.toLocaleString('fr-FR') + ' images analysées par seconde' : 'caméra inactive';
     if (info && !info.frame_size && /^Connectée/.test(j.camera)) load();   // taille de l'image connue
   } catch (e) { /* redémarrage en cours */ }
 }

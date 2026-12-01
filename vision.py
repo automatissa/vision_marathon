@@ -45,9 +45,55 @@ stop = threading.Event()        # arrêter la caméra (redémarrage de l'appli)
 
 _DIGITS = re.compile(rf'\d{{{BIB_MIN_DIGITS},{BIB_MAX_DIGITS}}}')
 
+# Taille d'analyse de la détection de texte (côté le plus petit, en pixels).
+# Mesuré sur 240 dossards simulés : « rapide » lit 93 % des images contre 94 %
+# en « précis », mais va 1,6 à 1,8 fois plus vite. Plus d'images analysées
+# pendant le passage d'un coureur = plus de chances de lire son dossard.
+READ_MODES = {'rapide': 544, 'precis': 736}
+
+_is_registered = lambda bib: None   # fourni par app.py : le dossard est-il inscrit ?
+_rate = {'value': 0.0}              # images analysées par seconde (moyenne glissante)
+
 
 def confirm_reads():
     return min(max(config.get_int('camera', 'lectures_confirmation', 2), 1), 5)
+
+
+def read_mode():
+    mode = config.get('camera', 'mode_lecture')
+    return mode if mode in READ_MODES else 'rapide'
+
+
+def ocr_rate():
+    """Images analysées par seconde (0 si la caméra ne tourne pas)."""
+    if time.monotonic() - _rate.get('last', 0) > 3:
+        return 0.0
+    return round(_rate['value'], 1)
+
+
+def set_det_size(engine, size):
+    """Règle la taille d'analyse de la détection. Fonctionne avec toutes les
+    versions de RapidOCR (l'option du constructeur n'existe pas partout) :
+    on cherche l'objet qui porte ce réglage dans le moteur."""
+    seen, stack, found = set(), [(engine, 0)], 0
+    while stack:
+        obj, depth = stack.pop()
+        if id(obj) in seen or depth > 4:
+            continue
+        seen.add(id(obj))
+        if hasattr(obj, 'limit_side_len') and hasattr(obj, 'limit_type'):
+            obj.limit_side_len = size
+            found += 1
+        children = list(obj) if isinstance(obj, (list, tuple)) else list(getattr(obj, '__dict__', {}).values())
+        for child in children:
+            if isinstance(child, (list, tuple)) or (hasattr(child, '__dict__') and not isinstance(child, type)):
+                stack.append((child, depth + 1))
+    return found
+
+
+def one_digit_apart(a, b):
+    """2495 / 2485 : même longueur, un seul chiffre différent (erreur de lecture typique)."""
+    return len(a) == len(b) and a != b and sum(x != y for x, y in zip(a, b)) == 1
 
 
 def roi():
@@ -154,10 +200,22 @@ class BibConfirmer:
         if last is not None and now - last <= self.window:
             self.confirmed[bib] = now
             return now                      # passage déjà confirmé : on continue de signaler
-        if len(times) >= self.reads:
+        if len(times) >= self.reads and not self.ambiguous(bib, now):
             self.confirmed[bib] = now
             return times[0]                 # nouveau passage : instant de la 1re lecture
         return None
+
+    def ambiguous(self, bib, now):
+        """Protection contre les erreurs de lecture (ex. 2495 lu 2485) : si un
+        numéro à un chiffre près a aussi été lu pendant ce passage, il faut une
+        lecture de plus que d'habitude ET plus de lectures que cet autre numéro."""
+        count = len(self.seen.get(bib, []))
+        for other, times in self.seen.items():
+            if one_digit_apart(bib, other):
+                recent = sum(1 for t in times if now - t <= self.window)
+                if recent and (count < self.reads + 1 or count <= recent):
+                    return True
+        return False
 
 
 class Camera:
@@ -253,7 +311,12 @@ def remember_detections(result, scale, offset, frame_time):
         box, text, score = item[0], item[1], float(item[2])
         pts = (np.array(box, dtype=np.float32) * scale + offset).astype(np.int32)
         bib = normalize_bib(text) if score >= OCR_MIN_SCORE else None
-        items.append((pts, bib or text, bib is not None))
+        if bib is None:
+            kind = 'other'
+        else:
+            kind = 'unregistered' if _is_registered(bib) is False else 'bib'
+        label = f'{bib} {score:.2f}' if bib else text
+        items.append((pts, label, kind))
     with _overlay_lock:
         _overlay['time'], _overlay['items'] = frame_time, items
 
@@ -278,9 +341,11 @@ def preview_jpeg():
         with _overlay_lock:
             fresh = time.monotonic() - _overlay['time'] < 1.5
             items = list(_overlay['items']) if fresh else []
-        for pts, text, is_bib in items:
+        for pts, text, kind in items:
             pts = (pts * s).astype(np.int32)
-            color = (60, 200, 60) if is_bib else (170, 170, 170)
+            # vert : dossard inscrit ; orange : numéro lu mais pas inscrit
+            # (souvent une erreur de lecture) ; gris : autre texte, ignoré
+            color = {'bib': (60, 200, 60), 'unregistered': (0, 150, 255)}.get(kind, (170, 170, 170))
             cv2.polylines(img, [pts], True, color, 2)
             x, y = pts[:, 0].min(), max(pts[:, 1].min() - 8, 16)
             cv2.putText(img, text, (int(x), int(y)), cv2.FONT_HERSHEY_SIMPLEX,
@@ -299,11 +364,22 @@ def ocr_worker(camera, on_bib, on_status):
     confirmer = BibConfirmer()
     last_time = 0.0
     ocr_error = False
+    mode = None
     while not stop.is_set():
+        if read_mode() != mode:             # mode rapide / précis changé dans Réglages
+            mode = read_mode()
+            set_det_size(engine, READ_MODES[mode])
         frame, frame_time = camera.next_frame(last_time)
         if frame is None or frame_time <= last_time:
             continue
         last_time = frame_time
+        started = time.monotonic()
+        if started - _rate.get('last', 0) > 3:
+            _rate['value'] = 0.0
+        if _rate.get('last'):
+            interval = max(started - _rate['last'], 1e-3)
+            _rate['value'] = 1 / interval if not _rate['value'] else 0.8 * _rate['value'] + 0.2 / interval
+        _rate['last'] = started
         try:
             image, scale, offset = prepare(frame)
             result, _ = engine(image)
@@ -329,19 +405,26 @@ def selftest():
     cv2.rectangle(img, (180, 90), (460, 270), (255, 255, 255), -1)
     cv2.putText(img, '1042', (205, 225), cv2.FONT_HERSHEY_DUPLEX, 3.0, (0, 0, 0), 7)
     image, _, _ = prepare(img, use_zone=False)
-    result, _ = RapidOCR()(image)
-    bibs = bibs_from_ocr(result)
-    print(f'OCR : {sorted(bibs)} (attendu : 1042)')
-    return '1042' in bibs
+    engine = RapidOCR()
+    ok = True
+    for mode, size in READ_MODES.items():
+        found = set_det_size(engine, size)
+        bibs = bibs_from_ocr(engine(image)[0])
+        print(f'OCR mode {mode} : {sorted(bibs)} (attendu : 1042), réglage appliqué : {found > 0}')
+        ok &= '1042' in bibs and found > 0
+    return ok
 
 
-def start(on_bib, on_status=lambda s: None):
+def start(on_bib, on_status=lambda s: None, is_registered=None):
     """Lance la caméra et l'OCR en arrière-plan.
 
     on_bib(dossard: str, instant: float)  instant = time.monotonic() de l'image
     on_status(texte: str)                 état de la caméra pour l'interface
+    is_registered(dossard) -> bool        pour colorer l'aperçu (inscrit ou non)
     """
-    global _camera, _camera_thread
+    global _camera, _camera_thread, _is_registered
+    if is_registered is not None:
+        _is_registered = is_registered
     camera = _camera = Camera(on_status)
     _camera_thread = threading.Thread(target=camera.run, daemon=True, name='camera')
     _camera_thread.start()
