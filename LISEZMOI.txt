@@ -19,7 +19,8 @@ WINDOWS
 - Si un message parle d'une DLL manquante (MSVCP140.dll, VCRUNTIME140.dll) :
   installe le runtime Microsoft : https://aka.ms/vs/17/release/vc_redist.x64.exe
 - Le lecteur RFID n'est pas reconnu : installe le pilote de sa puce USB
-  (souvent CH340), puis débranche et rebranche le lecteur.
+  (souvent CH340), puis débranche et rebranche le lecteur. Sinon, choisis
+  son port dans Réglages.
 - Pour arrêter : ferme la fenêtre noire.
 
 
@@ -37,18 +38,21 @@ Raspberry Pi : il faut Raspberry Pi OS 64 bits (Pi 4 ou Pi 5).
 Pour arrêter : Ctrl+C dans le terminal.
 
 
-RÉGLAGES (config.ini)
----------------------
-Le fichier config.ini est créé à côté de l'application au premier lancement.
-On peut le modifier avec le Bloc-notes, puis relancer l'application :
+RÉGLAGES
+--------
+Tout se règle dans l'application : bouton « ⚙ Réglages » en haut de la page.
+- Lecteur RFID et caméra : choix dans une liste (« Automatique » par défaut)
+- Zone analysée : se dessine directement sur l'image de la caméra
+- Temps minimum entre deux tours, départ sur la ligne, etc.
+- Accès depuis un téléphone ou un autre PC du réseau : une case à cocher
+  (l'adresse à ouvrir s'affiche), puis bouton « Redémarrer l'application »
 
-- hote = 0.0.0.0     pour ouvrir la page depuis un téléphone ou un autre PC
-                     du même réseau (l'adresse s'affiche au lancement)
-- port_serie = COM3  si le lecteur RFID n'est pas trouvé automatiquement
-- camera = 1         sur un PC portable, si l'aperçu montre la webcam intégrée
-                     au lieu de la caméra USB
-- lectures_confirmation = 1   pour des cyclistes très rapides
+RÉSULTATS
+---------
+Boutons « Exporter le classement » et « Exporter tous les passages » sur la
+page principale : fichiers qui s'ouvrent dans Excel ou LibreOffice.
+Pensez à exporter avant de démarrer une nouvelle course (elle efface les passages).
 
-Les données (participants, passages) sont dans competition.db, au même endroit.
-Pour mettre à jour l'application, garde ces deux fichiers et copie-les dans le
-nouveau dossier.
+Les données (participants, passages) sont dans competition.db et les réglages
+dans config.ini, à côté de l'application. Pour mettre à jour l'application,
+copiez ces deux fichiers dans le nouveau dossier.

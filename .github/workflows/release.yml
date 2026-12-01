@@ -63,7 +63,14 @@ jobs:
         run: |
           cd dist/VisionMarathon
           if [ "$RUNNER_OS" = "Windows" ]; then ./VisionMarathon.exe --selftest; else ./VisionMarathon --selftest; fi
-          rm -f competition.db*
+          rm -f competition.db* config.ini
+
+      - name: Test de fumée (démarrage, pages, réglages, redémarrage)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then EXE=dist/VisionMarathon/VisionMarathon.exe; else EXE=dist/VisionMarathon/VisionMarathon; fi
+          python tests/smoke_test.py "$EXE"
+          ls dist/VisionMarathon
 
       - name: Archive (Windows)
         if: runner.os == 'Windows'

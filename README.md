@@ -30,21 +30,18 @@ Le navigateur s'ouvre sur http://127.0.0.1:5000 (course) ; les inscriptions sont
 
 Vérifier une installation sans matériel : `python app.py --selftest`.
 
-## Réglages : `config.ini`
+## Réglages
 
-Créé au premier lancement, à côté de l'application. Modifier puis relancer.
+Tout se règle dans l'application, page **⚙ Réglages** (http://127.0.0.1:5000/reglages) :
 
-| Réglage | Rôle |
-|---|---|
-| `hote` | `127.0.0.1` = cet ordinateur seulement ; `0.0.0.0` = accessible depuis le réseau (téléphone, autre PC) |
-| `port` | port de la page web (5000) |
-| `ouvrir_navigateur` | ouvrir le navigateur au lancement (`oui` / `non`) |
-| `port_serie` | `auto`, ou `COM3` (Windows), `/dev/ttyUSB0` (Linux) |
-| `camera` | `auto`, ou `0`, `1`… (sur un PC portable, `1` est souvent la caméra USB) |
-| `lectures_confirmation` | lectures identiques avant de compter un dossard (`1` pour des cyclistes rapides) |
-| `zone` | zone de l'image analysée `x,y,largeur,hauteur`, vide = image entière |
+- **Lecteur RFID** : port détecté automatiquement, ou choisi dans la liste
+- **Caméra** : choix de la caméra, **zone analysée dessinée sur l'image**, lectures de confirmation
+- **Course** : temps minimum entre deux tours, absence avant un nouveau passage, départ sur la ligne ignoré
+- **Accès** : accessible depuis le réseau (téléphone, autre PC), port, ouverture du navigateur ; bouton de redémarrage
 
-Conseils caméra : dossard d'au moins 80 pixels de haut dans l'image, bon éclairage, passage étroit. L'aperçu en direct de la page principale montre en vert les dossards lus.
+Les réglages sont enregistrés dans `config.ini` à côté de l'application et s'appliquent immédiatement (sauf accès réseau et port : redémarrage depuis la page).
+
+Les résultats s'exportent depuis la page principale (classement et passages, format CSV pour Excel).
 
 ## Publier une nouvelle release
 

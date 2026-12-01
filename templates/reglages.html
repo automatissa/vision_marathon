@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Réglages · Vision Marathon</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #f4f7fb; color: #172337; margin: 0; }
+    main { max-width: 900px; margin: 32px auto 110px; padding: 0 18px; }
+    a { color: #185abc; }
+    h1 { margin: 14px 0 4px; }
+    .muted { color: #607085; }
+    .panel { background: white; border-radius: 14px; padding: 22px; margin: 18px 0; box-shadow: 0 2px 12px #17233712; }
+    .panel h2 { margin-top: 0; }
+    label.field { display: block; font-weight: 600; margin: 16px 0 6px; }
+    .help { color: #607085; font-size: .9rem; margin: 4px 0 0; }
+    select, input[type=text], input[type=number] { font: inherit; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 8px; max-width: 100%; }
+    select { min-width: 320px; }
+    input[type=number] { width: 120px; }
+    .check { display: flex; gap: 10px; align-items: flex-start; margin: 14px 0; }
+    .check input { width: 18px; height: 18px; margin-top: 3px; }
+    button { border: 0; border-radius: 9px; padding: 11px 16px; background: #185abc; color: white; cursor: pointer; font: inherit; }
+    button.light { background: #e8eef8; color: #172337; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .status { font-size: .92rem; margin-top: 8px; }
+    .preview { position: relative; display: inline-block; max-width: 100%; margin-top: 12px; touch-action: none; cursor: crosshair; user-select: none; }
+    .preview img { display: block; width: 640px; max-width: 100%; border-radius: 10px; background: #2d2d2d; aspect-ratio: 16 / 9; -webkit-user-drag: none; }
+    #zone-box { position: absolute; border: 2px dashed #ffb020; background: #ffb02022; pointer-events: none; display: none; }
+    .bar { position: fixed; left: 0; right: 0; bottom: 0; background: white; box-shadow: 0 -2px 12px #17233718; }
+    .bar div { max-width: 900px; margin: 0 auto; padding: 14px 18px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+    #message.error { color: #b42318; }
+    #message.success { color: #087443; }
+    .warn { background: #fff4e0; border: 1px solid #f5c26b; border-radius: 10px; padding: 12px 14px; margin-top: 14px; }
+    code { background: #eef2f7; padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+<main>
+  <a href="/">← Retour au chronométrage</a>
+  <h1>⚙ Réglages</h1>
+  <div class="muted">Les changements s'appliquent dès l'enregistrement, sauf l'accès réseau et le port (redémarrage).</div>
+
+  <section class="panel">
+    <h2>Lecteur RFID</h2>
+    <label class="field" for="port_serie">Port du lecteur</label>
+    <select id="port_serie"></select>
+    <button class="light" type="button" onclick="load()">Actualiser la liste</button>
+    <input id="port_serie_autre" type="text" placeholder="Ex. COM5 ou /dev/ttyUSB1" hidden>
+    <p class="help">« Automatique » trouve le lecteur USB tout seul. Choisis un port seulement s'il n'est pas trouvé.</p>
+    <div id="reader-status" class="status muted"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Caméra</h2>
+    <label class="field" for="camera">Caméra utilisée</label>
+    <select id="camera"></select>
+    <input id="camera_autre" type="text" placeholder="Ex. 2 ou /dev/video2" hidden>
+    <div id="camera-status" class="status muted"></div>
+
+    <label class="field">Zone analysée</label>
+    <p class="help">Dessine un rectangle sur l'image (clic maintenu ou doigt) autour de l'endroit où passent les dossards. Une zone plus petite rend la lecture plus rapide et plus fiable.</p>
+    <div class="preview" id="preview-wrap">
+      <img id="preview" alt="Aperçu de la caméra" draggable="false">
+      <div id="zone-box"></div>
+    </div>
+    <p class="help">Conseils : place la caméra pour que le numéro du dossard soit bien lisible sur l'aperçu (au moins 80 pixels de haut), avec un bon éclairage et un passage étroit (1 ou 2 participants de front).</p>
+    <p><span id="zone-text" class="muted"></span>
+      <button class="light" type="button" onclick="clearZone()">Analyser l'image entière</button></p>
+
+    <label class="field" for="lectures_confirmation">Lectures de confirmation</label>
+    <select id="lectures_confirmation">
+      <option value="1">1 : compte dès la première lecture (cyclistes rapides)</option>
+      <option value="2">2 : recommandé</option>
+      <option value="3">3</option>
+      <option value="4">4</option>
+      <option value="5">5 : le plus sûr, mais peut rater les passages rapides</option>
+    </select>
+    <p class="help">Nombre de fois qu'un même numéro doit être lu (en 3 secondes) avant de compter. Évite les erreurs de lecture.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Course</h2>
+    <label class="field" for="tour_minimum">Temps minimum entre deux tours (secondes)</label>
+    <input id="tour_minimum" type="number" min="1" step="1">
+    <p class="help">Un participant ne peut pas faire deux tours en moins de ce temps. Mets un peu moins que le tour le plus rapide possible.</p>
+
+    <label class="field" for="absence">Absence avant un nouveau passage (secondes)</label>
+    <input id="absence" type="number" min="0.5" step="0.5">
+    <p class="help">Temps pendant lequel un participant doit être hors de portée de l'antenne et de la caméra avant qu'un nouveau passage soit compté.</p>
+
+    <label class="field" for="ignorer_depart">Ignorer les passages juste après le départ (secondes)</label>
+    <input id="ignorer_depart" type="number" min="0" step="1">
+    <p class="help">0 = le premier passage compte tout de suite. Si le départ se fait sur la ligne d'arrivée, mets par exemple 30 : les participants présents au départ ne prendront pas un tour à 0 seconde.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Accès et démarrage</h2>
+    <div class="check">
+      <input id="acces_reseau" type="checkbox">
+      <label for="acces_reseau"><b>Accessible depuis les autres appareils du réseau</b><br>
+        <span class="help">Pour suivre la course sur un téléphone ou un autre ordinateur connecté au même réseau (Wi-Fi). <span id="lan-url"></span></span></label>
+    </div>
+    <label class="field" for="port">Port de la page web</label>
+    <input id="port" type="number" min="1024" max="65535">
+    <p class="help">5000 par défaut. À changer seulement si un autre logiciel utilise déjà ce port.</p>
+    <div class="check">
+      <input id="ouvrir_navigateur" type="checkbox">
+      <label for="ouvrir_navigateur">Ouvrir le navigateur au lancement de l'application</label>
+    </div>
+    <div id="restart-box" class="warn" hidden>
+      L'accès réseau ou le port a changé : redémarre l'application pour l'appliquer.
+      <p><button type="button" onclick="restartApp()">Redémarrer l'application</button></p>
+    </div>
+    <p class="help">Version <span id="version"></span> · Données et réglages : <code id="data-dir"></code></p>
+  </section>
+</main>
+
+<div class="bar"><div>
+  <button id="save" type="button" onclick="save()">Enregistrer</button>
+  <span id="message" role="status"></span>
+</div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let info = null, zone = null, bootId = null;
+
+function message(text, error = false) { $('message').textContent = text; $('message').className = error ? 'error' : 'success'; }
+
+function fillSelect(select, otherInput, autoLabel, options, value) {
+  select.replaceChildren();
+  const add = (v, label) => { const o = document.createElement('option'); o.value = v; o.textContent = label; select.append(o); };
+  add('auto', autoLabel);
+  for (const o of options) add(o.value, o.label);
+  add('__autre', 'Autre…');
+  const known = value === 'auto' || options.some(o => o.value === value);
+  select.value = known ? value : '__autre';
+  otherInput.value = known ? '' : value;
+  otherInput.hidden = known;
+  select.onchange = () => { otherInput.hidden = select.value !== '__autre'; };
+}
+const selected = (select, otherInput) => select.value === '__autre' ? (otherInput.value.trim() || 'auto') : select.value;
+
+async function load() {
+  const r = await fetch('/api/settings');
+  info = await r.json();
+  const s = info.settings;
+  fillSelect($('port_serie'), $('port_serie_autre'), 'Automatique (recommandé)', info.serial_ports, s.port_serie);
+  fillSelect($('camera'), $('camera_autre'), 'Automatique (recommandé)', info.cameras, s.camera);
+  $('lectures_confirmation').value = String(s.lectures_confirmation);
+  for (const k of ['tour_minimum', 'absence', 'ignorer_depart', 'port']) $(k).value = s[k];
+  $('acces_reseau').checked = s.acces_reseau;
+  $('ouvrir_navigateur').checked = s.ouvrir_navigateur;
+  $('version').textContent = info.version;
+  $('data-dir').textContent = info.data_dir;
+  $('restart-box').hidden = !info.restart_needed;
+  zone = s.zone;
+  showLanUrl();
+  drawZone();
+}
+
+function showLanUrl() {
+  $('lan-url').textContent = info && info.local_ip ? `Adresse à ouvrir : http://${info.local_ip}:${$('port').value}` : '';
+}
+$('port').oninput = showLanUrl;
+
+async function save() {
+  const body = {
+    port_serie: selected($('port_serie'), $('port_serie_autre')),
+    camera: selected($('camera'), $('camera_autre')),
+    lectures_confirmation: Number($('lectures_confirmation').value),
+    zone,
+    tour_minimum: $('tour_minimum').value, absence: $('absence').value,
+    ignorer_depart: $('ignorer_depart').value, port: $('port').value,
+    acces_reseau: $('acces_reseau').checked, ouvrir_navigateur: $('ouvrir_navigateur').checked,
+  };
+  try {
+    const r = await fetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const j = await r.json();
+    if (!r.ok) throw Error(j.error || 'Erreur');
+    message(j.restart_needed ? 'Enregistré. Redémarre l\'application pour appliquer l\'accès réseau / le port.' : 'Enregistré et appliqué.');
+    await load();
+  } catch (e) { message(e.message, true); }
+}
+
+// ---- Zone analysée : rectangle dessiné sur l'aperçu
+const img = $('preview'), box = $('zone-box');
+let drag = null;
+function scale() {   // pixels de l'image caméra par pixel affiché
+  return info && info.frame_size ? info.frame_size[0] / img.clientWidth : null;
+}
+function drawZone() {
+  const s = scale();
+  if (!zone || !s) { box.style.display = 'none'; }
+  else {
+    Object.assign(box.style, {display: 'block', left: zone[0] / s + 'px', top: zone[1] / s + 'px',
+                              width: zone[2] / s + 'px', height: zone[3] / s + 'px'});
+  }
+  $('zone-text').textContent = zone ? `Zone : x ${zone[0]}, y ${zone[1]}, ${zone[2]} × ${zone[3]} pixels (non enregistrée tant que tu n'as pas cliqué sur Enregistrer)` : 'Image entière analysée.';
+  if (zone && info && info.settings.zone && zone.join() === info.settings.zone.join())
+    $('zone-text').textContent = `Zone : x ${zone[0]}, y ${zone[1]}, ${zone[2]} × ${zone[3]} pixels`;
+}
+function pos(e) { const r = img.getBoundingClientRect(); return [Math.min(Math.max(e.clientX - r.left, 0), r.width), Math.min(Math.max(e.clientY - r.top, 0), r.height)]; }
+$('preview-wrap').addEventListener('pointerdown', e => {
+  if (!scale()) { message('Caméra non connectée : impossible de dessiner la zone.', true); return; }
+  drag = pos(e); e.currentTarget.setPointerCapture(e.pointerId);
+});
+$('preview-wrap').addEventListener('pointermove', e => {
+  if (!drag) return;
+  const [x, y] = pos(e), s = scale();
+  zone = [Math.min(drag[0], x), Math.min(drag[1], y), Math.abs(x - drag[0]), Math.abs(y - drag[1])].map(v => Math.round(v * s));
+  drawZone();
+});
+$('preview-wrap').addEventListener('pointerup', () => {
+  drag = null;
+  if (zone && (zone[2] < 20 || zone[3] < 20)) { zone = info.settings.zone; drawZone(); }
+});
+function clearZone() { zone = null; drawZone(); }
+window.addEventListener('resize', drawZone);
+
+// ---- Aperçu et état des appareils
+function startPreview() { img.src = '/camera.mjpg?t=' + Date.now(); }
+img.onerror = () => setTimeout(startPreview, 2000);
+img.onload = drawZone;
+async function refreshStatus() {
+  try {
+    const j = await (await fetch('/api/status')).json();
+    bootId = bootId || j.boot_id;
+    $('reader-status').textContent = 'État : ' + j.reader;
+    $('camera-status').textContent = 'État : ' + j.camera;
+    if (info && !info.frame_size && /^Connectée/.test(j.camera)) load();   // taille de l'image connue
+  } catch (e) { /* redémarrage en cours */ }
+}
+
+// ---- Redémarrage
+async function restartApp() {
+  const wasLocal = ['127.0.0.1', 'localhost'].includes(location.hostname);
+  if (!wasLocal && !info.settings.acces_reseau &&
+      !confirm('L\'accès réseau sera désactivé : cette page ne sera plus accessible depuis cet appareil. Continuer ?')) return;
+  const r = await fetch('/api/restart', {method: 'POST'});
+  const j = await r.json();
+  if (!r.ok) { message(j.error || 'Erreur', true); return; }
+  message('Redémarrage en cours…');
+  const samePort = String(j.port) === (location.port || '80');
+  const base = `${location.protocol}//${location.hostname}:${j.port}`;
+  const oldBoot = bootId;
+  await new Promise(res => setTimeout(res, 2000));
+  for (let i = 0; i < 60; i++) {
+    try {
+      if (samePort) {
+        const s = await (await fetch('/api/status', {cache: 'no-store'})).json();
+        if (s.boot_id !== oldBoot) { location.reload(); return; }
+      } else {
+        await fetch(base + '/api/status', {mode: 'no-cors', cache: 'no-store'});
+        location.href = base + '/reglages'; return;
+      }
+    } catch (e) { /* pas encore prêt */ }
+    await new Promise(res => setTimeout(res, 1000));
+  }
+  message('L\'application ne répond pas. Relance-la à la main.', true);
+}
+
+load();
+startPreview();
+refreshStatus();
+setInterval(refreshStatus, 1000);
+</script>
+</body>
+</html>

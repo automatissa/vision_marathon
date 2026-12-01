@@ -25,37 +25,73 @@ try:   # pas d'avertissements OpenCV répétés quand la caméra est débranché
 except AttributeError:
     pass
 
-# Les réglages marqués « config.ini » se changent dans config.ini, sans toucher au code.
-CAMERA_INDEX = config.get_camera()   # config.ini : None = auto ; sinon 0, 1… ou '/dev/videoX'
+# Caméra, zone analysée et nombre de lectures se règlent dans l'application
+# (page Réglages) : ils sont relus à chaque utilisation, voir config.py.
 FRAME_WIDTH = 1280
 FRAME_HEIGHT = 720
 OCR_WIDTH = 960           # l'image est réduite à cette largeur avant OCR (plus rapide)
-ROI = config.get_roi()    # config.ini : zone analysée (x, y, largeur, hauteur) ; None = image entière
 OCR_MIN_SCORE = 0.70      # confiance minimale de l'OCR (0 à 1)
 BIB_MIN_DIGITS = 1
 BIB_MAX_DIGITS = 5        # dossards de 1 à 99999
-CONFIRM_READS = config.get_int('camera', 'lectures_confirmation', 2)  # config.ini
-CONFIRM_WINDOW = 3.0      # ... dans cette fenêtre (secondes)
+CONFIRM_WINDOW = 3.0      # fenêtre (secondes) pour les lectures de confirmation
 PREVIEW_WIDTH = 640       # largeur de l'aperçu affiché dans la page
 PREVIEW_FPS = 5           # images par seconde de l'aperçu (bas pour ménager le Pi)
 
 _camera = None            # caméra active, pour l'aperçu
 _overlay = {'time': 0.0, 'items': []}   # dernières détections OCR à dessiner
 _overlay_lock = threading.Lock()
+reconnect = threading.Event()   # demander à la caméra de se rouvrir (changement de réglage)
+stop = threading.Event()        # arrêter la caméra (redémarrage de l'appli)
 
 _DIGITS = re.compile(rf'\d{{{BIB_MIN_DIGITS},{BIB_MAX_DIGITS}}}')
+
+
+def confirm_reads():
+    return min(max(config.get_int('camera', 'lectures_confirmation', 2), 1), 5)
+
+
+def roi():
+    return config.get_roi()
 
 
 def find_camera():
     """Sur le Pi 5, /dev/video0 n'est pas forcément la caméra USB (le Pi crée
     ses propres périphériques vidéo). On cherche donc la caméra USB par son nom."""
-    if CAMERA_INDEX is not None:
-        return CAMERA_INDEX
+    chosen = config.get_camera()
+    if chosen is not None:
+        return os.path.realpath(chosen) if isinstance(chosen, str) else chosen
     if sys.platform.startswith('linux'):
         usb = sorted(glob.glob('/dev/v4l/by-id/usb-*-video-index0'))
         if usb:
             return os.path.realpath(usb[0])
     return 0
+
+
+def list_cameras():
+    """Caméras proposées dans la page Réglages : [{'value', 'label'}]."""
+    cameras = []
+    if sys.platform.startswith('linux'):
+        # Chemins /dev/v4l/by-id : ne changent pas quand on rebranche la caméra.
+        for path in sorted(glob.glob('/dev/v4l/by-id/usb-*-video-index0')):
+            dev = os.path.realpath(path)
+            name_file = f'/sys/class/video4linux/{os.path.basename(dev)}/name'
+            try:
+                name = open(name_file, encoding='utf-8').read().strip()
+            except OSError:
+                name = os.path.basename(path)
+            cameras.append({'value': path, 'label': f'{name} ({dev})'})
+    else:
+        # Windows : OpenCV ne donne pas le nom des caméras, seulement leur numéro.
+        cameras = [{'value': str(i), 'label': f'Caméra {i}' + (
+            ' (souvent la webcam intégrée d\'un PC portable)' if i == 0 else '')}
+            for i in range(4)]
+    return cameras
+
+
+def frame_size():
+    """(largeur, hauteur) de l'image caméra actuelle, ou None."""
+    frame = _camera.frame if _camera is not None else None
+    return (frame.shape[1], frame.shape[0]) if frame is not None else None
 
 
 def camera_backend():
@@ -90,20 +126,27 @@ def bibs_from_ocr(result, min_score=OCR_MIN_SCORE):
 
 
 class BibConfirmer:
-    """Évite les fausses lectures : un numéro doit être lu CONFIRM_READS fois
-    dans CONFIRM_WINDOW secondes avant d'être transmis.
+    """Évite les fausses lectures : un numéro doit être lu N fois (réglage
+    « lectures de confirmation ») dans CONFIRM_WINDOW secondes avant d'être transmis.
 
     Le premier signalement d'un passage utilise l'instant de la PREMIÈRE
     lecture, pour que le temps du tour soit le plus juste possible."""
 
-    def __init__(self, reads=CONFIRM_READS, window=CONFIRM_WINDOW):
-        self.reads = reads
+    def __init__(self, reads=None, window=CONFIRM_WINDOW):
+        self.fixed_reads = reads    # None = réglage de l'application, relu à chaque fois
         self.window = window
         self.seen = {}          # dossard -> liste des instants récents
         self.confirmed = {}     # dossard -> instant de la dernière lecture confirmée
 
+    @property
+    def reads(self):
+        return self.fixed_reads or confirm_reads()
+
     def add(self, bib, now):
         """Retourne l'instant à signaler, ou None si pas encore confirmé."""
+        if len(self.seen) > 1000:   # oublie les vieux numéros (fausses lectures)
+            self.seen = {b: t for b, t in self.seen.items() if now - t[-1] <= self.window}
+            self.confirmed = {b: t for b, t in self.confirmed.items() if now - t <= self.window}
         times = [t for t in self.seen.get(bib, []) if now - t <= self.window]
         times.append(now)
         self.seen[bib] = times
@@ -122,13 +165,19 @@ class Camera:
     pour que l'OCR travaille toujours sur ce qui se passe maintenant."""
 
     def __init__(self, on_status):
-        self.on_status = on_status
+        self._report = on_status
+        self.status = 'Initialisation'
         self.cond = threading.Condition()
         self.frame = None
         self.frame_time = 0.0
 
+    def on_status(self, text):
+        self.status = text
+        self._report(text)
+
     def run(self):
-        while True:
+        while not stop.is_set():
+            reconnect.clear()
             device = find_camera()
             cap = cv2.VideoCapture(device, camera_backend())
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
@@ -138,10 +187,14 @@ class Camera:
             if not cap.isOpened():
                 cap.release()
                 self.on_status(f'Déconnectée : caméra {device} introuvable')
-                time.sleep(2)
+                reconnect.wait(2)          # réessaie dans 2 s, ou tout de suite si le réglage change
                 continue
             self.on_status(f'Connectée ({device})')
             while True:
+                if reconnect.is_set() or stop.is_set():   # autre caméra choisie / arrêt
+                    with self.cond:
+                        self.frame = None
+                    break
                 ok, frame = cap.read()
                 now = time.monotonic()
                 if not ok:
@@ -153,7 +206,9 @@ class Camera:
                     self.frame, self.frame_time = frame, now
                     self.cond.notify()
             cap.release()
-            time.sleep(2)
+            if not reconnect.is_set():
+                reconnect.wait(2)
+        self.on_status('Arrêtée')
 
     def next_frame(self, after):
         """Attend une image plus récente que `after`."""
@@ -162,12 +217,26 @@ class Camera:
             return self.frame, self.frame_time
 
 
-def prepare(frame):
+def clamped_roi(frame):
+    """Zone analysée, limitée à l'image (si on change de caméra, l'ancienne
+    zone peut dépasser). None = image entière."""
+    zone = roi()
+    if zone is None:
+        return None
+    fh, fw = frame.shape[:2]
+    x, y, w, h = zone
+    x, y = min(max(x, 0), fw - 1), min(max(y, 0), fh - 1)
+    w, h = min(w, fw - x), min(h, fh - y)
+    return (x, y, w, h) if w >= 20 and h >= 20 else None
+
+
+def prepare(frame, use_zone=True):
     """Retourne (image pour l'OCR, échelle, décalage) : l'échelle et le décalage
     servent à replacer les détections sur l'image complète pour l'aperçu."""
     ox = oy = 0
-    if ROI is not None:
-        ox, oy, w, h = ROI
+    zone = clamped_roi(frame) if use_zone else None
+    if zone is not None:
+        ox, oy, w, h = zone
         frame = frame[oy:oy + h, ox:ox + w]
     height, width = frame.shape[:2]
     scale = 1.0
@@ -201,8 +270,9 @@ def preview_jpeg():
         h, w = frame.shape[:2]
         s = PREVIEW_WIDTH / w
         img = cv2.resize(frame, (PREVIEW_WIDTH, int(h * s)))
-        if ROI is not None:
-            x, y, rw, rh = ROI
+        zone = clamped_roi(frame)
+        if zone is not None:
+            x, y, rw, rh = zone
             cv2.rectangle(img, (int(x * s), int(y * s)),
                           (int((x + rw) * s), int((y + rh) * s)), (255, 120, 0), 2)
         with _overlay_lock:
@@ -228,7 +298,8 @@ def ocr_worker(camera, on_bib, on_status):
         return
     confirmer = BibConfirmer()
     last_time = 0.0
-    while True:
+    ocr_error = False
+    while not stop.is_set():
         frame, frame_time = camera.next_frame(last_time)
         if frame is None or frame_time <= last_time:
             continue
@@ -237,8 +308,12 @@ def ocr_worker(camera, on_bib, on_status):
             image, scale, offset = prepare(frame)
             result, _ = engine(image)
         except Exception as exc:
+            ocr_error = True
             on_status(f'Erreur OCR : {exc}')
             continue
+        if ocr_error:                       # l'OCR refonctionne : on remet l'état normal
+            ocr_error = False
+            on_status(camera.status)
         remember_detections(result, scale, offset, frame_time)
         for bib in bibs_from_ocr(result):
             instant = confirmer.add(bib, frame_time)
@@ -253,7 +328,7 @@ def selftest():
     img = np.full((360, 640, 3), 110, np.uint8)
     cv2.rectangle(img, (180, 90), (460, 270), (255, 255, 255), -1)
     cv2.putText(img, '1042', (205, 225), cv2.FONT_HERSHEY_DUPLEX, 3.0, (0, 0, 0), 7)
-    image, _, _ = prepare(img)
+    image, _, _ = prepare(img, use_zone=False)
     result, _ = RapidOCR()(image)
     bibs = bibs_from_ocr(result)
     print(f'OCR : {sorted(bibs)} (attendu : 1042)')
@@ -266,8 +341,20 @@ def start(on_bib, on_status=lambda s: None):
     on_bib(dossard: str, instant: float)  instant = time.monotonic() de l'image
     on_status(texte: str)                 état de la caméra pour l'interface
     """
-    global _camera
+    global _camera, _camera_thread
     camera = _camera = Camera(on_status)
-    threading.Thread(target=camera.run, daemon=True, name='camera').start()
+    _camera_thread = threading.Thread(target=camera.run, daemon=True, name='camera')
+    _camera_thread.start()
     threading.Thread(target=ocr_worker, args=(camera, on_bib, on_status),
                      daemon=True, name='ocr').start()
+
+
+_camera_thread = None
+
+
+def shutdown(timeout=3.0):
+    """Libère la caméra (avant un redémarrage de l'application)."""
+    stop.set()
+    reconnect.set()
+    if _camera_thread is not None:
+        _camera_thread.join(timeout)

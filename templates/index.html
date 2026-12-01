@@ -12,7 +12,7 @@
     .panel { background: white; border-radius: 14px; padding: 22px; margin: 18px 0; box-shadow: 0 2px 12px #17233712; }
     .clock { font-size: 3.2rem; font-weight: 750; font-variant-numeric: tabular-nums; }
     button, .nav-link { border: 0; border-radius: 9px; padding: 11px 16px; background: #185abc; color: white; cursor: pointer; margin: 4px; font: inherit; }
-    .nav-link { display: inline-block; text-decoration: none; margin: 18px 0 0; }
+    .nav-link { display: inline-block; text-decoration: none; margin: 18px 8px 0 0; }
     button.stop { background: #b42318; }
     button:disabled { opacity: .4; cursor: not-allowed; }
     table { border-collapse: collapse; width: 100%; margin-top: 12px; }
@@ -36,6 +36,7 @@
   <h1>🏁 Chronométrage RFID + Caméra</h1>
   <div class="muted">Départ collectif · Lecteur R200 · Lecture des dossards · Comptage des tours</div>
   <a class="nav-link" href="/inscription">👤 Gérer les inscriptions</a>
+  <a class="nav-link" href="/reglages">⚙ Réglages</a>
 
   <section class="panel">
     <div id="reader" class="muted">Connexion au lecteur…</div>
@@ -45,6 +46,8 @@
     <button id="start" onclick="action('start')">▶ Démarrer une nouvelle course</button>
     <button id="stop" class="stop" onclick="action('stop')">■ Arrêter</button>
     <p class="muted">Démarrer une nouvelle course efface les passages de la course précédente. Sauvegardez vos résultats avant.</p>
+    <a class="nav-link" href="/export/classement.csv">⬇ Exporter le classement (Excel / CSV)</a>
+    <a class="nav-link" href="/export/passages.csv">⬇ Exporter tous les passages</a>
     <div id="message" role="status"></div>
   </section>
 
@@ -65,7 +68,7 @@
     <div id="preview-wrap" class="preview">
       <img id="preview" alt="Aperçu de la caméra">
     </div>
-    <p class="muted">En <span style="color:#3cc83c;font-weight:600">vert</span> : dossard lu. En gris : autre texte détecté, ignoré. En <span style="color:#0078ff;font-weight:600">bleu</span> : zone analysée (si une zone est réglée dans vision.py).</p>
+    <p class="muted">En <span style="color:#3cc83c;font-weight:600">vert</span> : dossard lu. En gris : autre texte détecté, ignoré. En <span style="color:#0078ff;font-weight:600">bleu</span> : zone analysée (réglable dans <a href="/reglages">Réglages</a>).</p>
     <h3>Dernières lectures</h3>
     <div id="camera-recent" class="muted">Aucune</div>
     <p class="muted">Fonctionne aussi course arrêtée : présentez un dossard devant la caméra pour vérifier son placement.</p>

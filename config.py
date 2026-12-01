@@ -1,11 +1,12 @@
 """Chemins et réglages communs à Windows, Linux et Raspberry Pi.
 
-Les réglages sont dans config.ini (créé automatiquement au premier
-lancement), à côté de l'application : on peut les changer sans toucher
-au code, y compris dans la version téléchargée (release).
+Les réglages se changent dans l'application (page Réglages). Ils sont
+enregistrés dans config.ini, à côté de l'application, et relus à chaque
+utilisation : la plupart s'appliquent immédiatement.
 """
 import configparser
 import sys
+import threading
 from pathlib import Path
 
 FROZEN = getattr(sys, 'frozen', False)   # True dans la version release (PyInstaller)
@@ -22,53 +23,108 @@ VERSION = _version_file.read_text().strip() if _version_file.exists() else 'dev'
 DB_PATH = DATA_DIR / 'competition.db'
 CONFIG_PATH = DATA_DIR / 'config.ini'
 
-DEFAULT_CONFIG = """\
-; Réglages de Vision Marathon. Redémarrer l'application après modification.
+DEFAULTS = {
+    ('serveur', 'hote'): '127.0.0.1',
+    ('serveur', 'port'): '5000',
+    ('serveur', 'ouvrir_navigateur'): 'oui',
+    ('rfid', 'port_serie'): 'auto',
+    ('camera', 'camera'): 'auto',
+    ('camera', 'lectures_confirmation'): '2',
+    ('camera', 'zone'): '',
+    ('course', 'tour_minimum'): '10',
+    ('course', 'absence'): '2',
+    ('course', 'ignorer_depart'): '0',
+}
+
+TEMPLATE = """\
+; Réglages de Vision Marathon.
+; Le plus simple est de les modifier dans l'application : page « Réglages ».
 
 [serveur]
-; 127.0.0.1 = seulement cet ordinateur.
-; 0.0.0.0   = accessible depuis les autres appareils du réseau (téléphone, PC).
-hote = 127.0.0.1
-port = 5000
-; Ouvrir le navigateur automatiquement au lancement (oui / non)
-ouvrir_navigateur = oui
+; 127.0.0.1 = seulement cet ordinateur ; 0.0.0.0 = accessible depuis le réseau
+hote = {serveur.hote}
+port = {serveur.port}
+; Ouvrir le navigateur au lancement (oui / non)
+ouvrir_navigateur = {serveur.ouvrir_navigateur}
 
 [rfid]
-; auto = détection automatique du lecteur USB.
-; Sinon : COM3 (Windows) ou /dev/ttyUSB0 (Linux, Raspberry Pi)
-port_serie = auto
+; auto, ou COM3 (Windows), /dev/ttyUSB0 (Linux, Raspberry Pi)
+port_serie = {rfid.port_serie}
 
 [camera]
-; auto = première caméra USB sous Linux, caméra 0 sous Windows.
-; Sinon : 0, 1, 2... (sur un PC portable, 0 est souvent la webcam intégrée :
-; mettre 1 pour la caméra USB) ou /dev/video0 sous Linux.
-camera = auto
-; Nombre de lectures identiques avant de compter un dossard (1 pour des cyclistes rapides)
-lectures_confirmation = 2
-; Zone de l'image à analyser : x,y,largeur,hauteur (en pixels). Vide = image entière.
-zone =
+; auto, ou 0, 1, 2... ou /dev/video0 (Linux)
+camera = {camera.camera}
+; Lectures identiques avant de compter un dossard (1 pour des cyclistes rapides)
+lectures_confirmation = {camera.lectures_confirmation}
+; Zone analysée : x,y,largeur,hauteur en pixels. Vide = image entière.
+zone = {camera.zone}
+
+[course]
+; Temps minimum entre deux tours d'un même participant (secondes)
+tour_minimum = {course.tour_minimum}
+; Absence nécessaire devant l'antenne / la caméra avant un nouveau passage (secondes)
+absence = {course.absence}
+; Ignorer les détections pendant les N premières secondes (départ sur la ligne)
+ignorer_depart = {course.ignorer_depart}
 """
+
+_lock = threading.Lock()
+_values = dict(DEFAULTS)
+
+
+def _render(values):
+    flat = {f'{s}.{k}': v for (s, k), v in values.items()}
+    text = TEMPLATE
+    for key, value in flat.items():
+        text = text.replace('{' + key + '}', value)
+    return text
 
 
 def load():
-    if not CONFIG_PATH.exists():
-        CONFIG_PATH.write_text(DEFAULT_CONFIG, encoding='utf-8')
-    parser = configparser.ConfigParser(inline_comment_prefixes=(';', '#'))
-    parser.read_string(DEFAULT_CONFIG)                       # valeurs par défaut
-    parser.read(CONFIG_PATH, encoding='utf-8')               # puis celles de l'utilisateur
-    return parser
+    """Lit config.ini (le crée avec les valeurs par défaut s'il n'existe pas)."""
+    global _values
+    values = dict(DEFAULTS)
+    if CONFIG_PATH.exists():
+        parser = configparser.ConfigParser(inline_comment_prefixes=(';', '#'))
+        try:
+            parser.read(CONFIG_PATH, encoding='utf-8')
+        except configparser.Error:
+            parser = None                      # fichier abîmé : valeurs par défaut
+        if parser is not None:
+            for (section, key) in DEFAULTS:
+                if parser.has_option(section, key):
+                    values[(section, key)] = parser.get(section, key).strip()
+    else:
+        CONFIG_PATH.write_text(_render(values), encoding='utf-8')
+    with _lock:
+        _values = values
 
 
-_cfg = load()
+def save(updates):
+    """updates : {(section, clé): valeur texte}. Écrit config.ini."""
+    global _values
+    with _lock:
+        values = dict(_values)
+        values.update({k: str(v).strip() for k, v in updates.items() if k in DEFAULTS})
+        CONFIG_PATH.write_text(_render(values), encoding='utf-8')
+        _values = values
 
 
 def get(section, key):
-    return _cfg.get(section, key, fallback='').strip()
+    with _lock:
+        return _values.get((section, key), '').strip()
 
 
 def get_int(section, key, default):
     try:
         return int(get(section, key))
+    except ValueError:
+        return default
+
+
+def get_float(section, key, default):
+    try:
+        return float(get(section, key).replace(',', '.'))
     except ValueError:
         return default
 
@@ -89,6 +145,9 @@ def get_roi():
     value = get('camera', 'zone')
     try:
         x, y, w, h = (int(v) for v in value.split(','))
-        return (x, y, w, h)
+        return (x, y, w, h) if w > 0 and h > 0 else None
     except ValueError:
         return None
+
+
+load()
