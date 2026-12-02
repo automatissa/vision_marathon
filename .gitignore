@@ -7,3 +7,4 @@ dist/
 VERSION
 journal*.txt
 medias/
+rust/target/

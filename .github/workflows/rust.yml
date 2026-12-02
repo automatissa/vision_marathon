@@ -1,0 +1,128 @@
+# Version Rust : construction + tests sur Windows, Linux PC et Raspberry Pi.
+#   - push sur la branche rust : construction + tests seulement
+#   - publication (pré-version) : Actions > Rust > Run workflow, version ex. v2.0.0-alpha.1
+name: Rust
+
+on:
+  push:
+    branches: [rust]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version à publier en pré-version (ex. v2.0.0-alpha.1). Vide = construire sans publier.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  VERSION: ${{ inputs.version || format('dev-{0}', github.sha) }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+            exe: VisionMarathon.exe
+          - os: ubuntu-22.04
+            name: linux-x64
+            exe: VisionMarathon
+          - os: ubuntu-22.04-arm
+            name: raspberry-pi-arm64
+            exe: VisionMarathon
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Dépendances de compilation (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+
+      - name: Tests unitaires
+        working-directory: rust
+        run: cargo test --release
+
+      - name: Construction
+        working-directory: rust
+        env:
+          VM_VERSION: ${{ env.VERSION }}
+        run: cargo build --release
+
+      - name: Autotest
+        run: |
+          mkdir -p paquet/VisionMarathon
+          cp rust/target/release/${{ matrix.exe }} paquet/VisionMarathon/
+          paquet/VisionMarathon/${{ matrix.exe }} --selftest
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Test de fumée (même test que la version Python)
+        run: |
+          python tests/smoke_test.py paquet/VisionMarathon/${{ matrix.exe }}
+          ls paquet/VisionMarathon
+
+      - name: Archive
+        run: |
+          cp rust/LISEZMOI.txt paquet/VisionMarathon/
+          cd paquet
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a ../VisionMarathon-rust-${{ matrix.name }}.zip VisionMarathon
+          else
+            tar -czf ../VisionMarathon-rust-${{ matrix.name }}.tar.gz VisionMarathon
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-${{ matrix.name }}
+          path: VisionMarathon-rust-${{ matrix.name }}.*
+
+  release:
+    needs: build
+    if: inputs.version != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: paquets
+          merge-multiple: true
+      - name: Publication (pré-version)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat > notes.md <<'EOF'
+          ## Version Rust : pré-version (étape 1)
+
+          Réécriture en Rust : un seul fichier de 5 Mo, sans Python. Même interface,
+          même config.ini et même competition.db que la version Python.
+
+          **Inclus** : RFID, comptage des tours, inscriptions, deux caméras en direct,
+          vidéos et photos à chaque passage (écrites sans ré-encodage), initialisation
+          des caméras, réglages, exports CSV, journal, redémarrage.
+
+          **Pas encore inclus** : lecture des dossards par la caméra (étape 2).
+          Pour la lecture des dossards, utiliser la version Python (v1.x).
+
+          | Système | Fichier |
+          |---|---|
+          | Windows 10 / 11 (64 bits) | `VisionMarathon-rust-windows-x64.zip` |
+          | Linux PC (64 bits) | `VisionMarathon-rust-linux-x64.tar.gz` |
+          | Raspberry Pi 4 / 5 (Raspberry Pi OS 64 bits) | `VisionMarathon-rust-raspberry-pi-arm64.tar.gz` |
+          EOF
+          gh release create "$VERSION" paquets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Vision Marathon $VERSION (Rust, pré-version)" \
+            --notes-file notes.md

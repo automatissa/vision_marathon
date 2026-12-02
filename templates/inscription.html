@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inscription RFID</title>
+<style>
+:root{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#172337;background:#f4f6fc}
+*{box-sizing:border-box}
+body{margin:0;padding:24px}
+main{max-width:1080px;margin:0 auto}
+a{color:#185abc}
+h1{margin:18px 0 22px}
+.panel{background:#fff;border-radius:14px;padding:24px;margin:18px 0;box-shadow:0 3px 14px #17233712}
+.panel h2{margin-top:0}
+.muted{color:#607085}
+button{background:#185abc;color:#fff;border:0;border-radius:8px;padding:11px 17px;cursor:pointer;font:inherit}
+button:disabled{opacity:.46;cursor:not-allowed}
+button.delete{background:#b42318}
+button + button{margin-left:9px}
+input[type=text]{padding:11px;border:1px solid #cbd5e1;border-radius:8px;max-width:100%;width:380px;font:inherit}
+label[for=name],label[for=bib]{display:block;margin:16px 0 7px;font-weight:600}
+.bib-cell{font-weight:650;font-variant-numeric:tabular-nums}
+#message{white-space:pre-wrap;margin-top:12px}
+#message.error{color:#b42318}
+#message.success{color:#087443}
+#badge-info{font-size:.93rem;overflow-wrap:anywhere}
+.table-wrapper{width:100%;overflow-x:auto}
+table{width:100%;border-collapse:collapse;margin:14px 0;min-width:630px}
+th,td{text-align:left;padding:14px 12px;border-bottom:1px solid #e4eaf1}
+th{background:#edf3ff;font-size:.92rem}
+tr:nth-child(even) td{background:#fafbfd}
+tbody tr{cursor:pointer}
+tbody tr:hover td{background:#eff5ff}
+tbody tr.selected td{background:#dceaff}
+.name-cell{font-weight:650}
+.epc-cell{font-family:ui-monospace,Consolas,monospace;font-size:.86rem;overflow-wrap:anywhere}
+.pick-cell{width:60px;text-align:center}
+.pick-cell input{width:18px;height:18px;accent-color:#185abc;cursor:pointer}
+.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.actions button + button{margin-left:0}
+#selected-label{font-size:.9rem;margin-top:12px}
+@media(max-width:640px){body{padding:12px}.panel{padding:16px}h1{font-size:1.55rem}}
+</style>
+</head>
+<body>
+<main>
+<a href="/">← Retour au chronométrage</a> · <a href="/reglages">⚙ Réglages</a>
+<h1>Inscription des participants RFID</h1>
+<section class="panel">
+  <h2>Scanner un badge</h2>
+  <p class="muted">Arrête la course et éloigne les autres badges de l'antenne. Clique sur « Scanner un badge », puis présente un seul badge.</p>
+  <button id="scan" type="button" onclick="startScan()">Scanner un badge</button>
+  <p id="message" role="status">En attente.</p>
+  <p id="badge-info" class="muted"></p>
+  <label for="name">Nom du participant</label>
+  <input id="name" type="text" placeholder="Nom et prénom" maxlength="120" autocomplete="off">
+  <label for="bib">Numéro de dossard (lu par la caméra)</label>
+  <input id="bib" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="Ex. 1042" maxlength="5" autocomplete="off">
+  <p><button id="save" type="button" disabled onclick="save()">Enregistrer le participant</button></p>
+</section>
+<section class="panel">
+  <h2>Participants inscrits</h2>
+  <p class="muted">Sélectionne une seule ligne du tableau, puis utilise le bouton Modifier ou Supprimer ci-dessous.</p>
+  <div class="table-wrapper">
+    <table aria-label="Participants inscrits">
+      <thead><tr><th class="pick-cell">Choix</th><th>Dossard</th><th>Nom du participant</th><th>EPC du badge</th></tr></thead>
+      <tbody id="people"></tbody>
+    </table>
+  </div>
+  <div id="selected-label" class="muted">Aucun participant sélectionné.</div>
+  <div class="actions">
+    <button id="edit-selected" type="button" disabled onclick="renameSelected()">Modifier</button>
+    <button id="delete-selected" class="delete" type="button" disabled onclick="deleteSelected()">Supprimer</button>
+  </div>
+</section>
+</main>
+<script>
+let token=null, timer=null, selectedEpc=null, participants=[], courseRunning=false;
+const msg=document.getElementById('message');
+const scanBtn=document.getElementById('scan');
+const saveBtn=document.getElementById('save');
+const tableBody=document.getElementById('people');
+const editBtn=document.getElementById('edit-selected');
+const deleteBtn=document.getElementById('delete-selected');
+const selectedLabel=document.getElementById('selected-label');
+function setMessage(text,isError=false){msg.textContent=text;msg.className=isError?'error':'success'}
+async function api(path,options){
+  const r=await fetch(path,options);
+  const j=await r.json();
+  if(!r.ok)throw Error(j.error||'Erreur');
+  return j;
+}
+function selectedParticipant(){return participants.find(p=>p.epc===selectedEpc)||null}
+function updateSelection(){
+  const p=selectedParticipant();
+  editBtn.disabled=!p||courseRunning;
+  deleteBtn.disabled=!p||courseRunning;
+  selectedLabel.textContent=p?'Participant sélectionné : '+p.name+(courseRunning?' — arrête la course pour modifier.':''):
+                              'Aucun participant sélectionné.';
+  for(const row of tableBody.querySelectorAll('tr[data-epc]')){
+    const active=row.dataset.epc===selectedEpc;
+    row.classList.toggle('selected',active);
+    const radio=row.querySelector('input[type=radio]');
+    if(radio)radio.checked=active;
+  }
+}
+function selectParticipant(epc){selectedEpc=epc;updateSelection()}
+async function refresh(){
+  try{
+    const j=await api('/api/status');
+    participants=j.participants;
+    courseRunning=j.running;
+    if(!selectedParticipant())selectedEpc=null;
+    tableBody.replaceChildren();
+    if(!participants.length){
+      const tr=document.createElement('tr'),td=document.createElement('td');
+      td.colSpan=4;
+      td.textContent='Aucun participant inscrit.';
+      tr.append(td);tableBody.append(tr);
+    }
+    participants.forEach(p=>{
+      const tr=document.createElement('tr');
+      tr.dataset.epc=p.epc;
+      tr.tabIndex=0;
+      tr.addEventListener('click',()=>selectParticipant(p.epc));
+      tr.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectParticipant(p.epc)}});
+      const choose=document.createElement('td');choose.className='pick-cell';
+      const radio=document.createElement('input');radio.type='radio';radio.name='participant';
+      radio.setAttribute('aria-label','Sélectionner '+p.name);
+      radio.checked=p.epc===selectedEpc;
+      choose.append(radio);
+      const bib=document.createElement('td');bib.className='bib-cell';bib.textContent=p.bib||'—';
+      const name=document.createElement('td');name.className='name-cell';name.textContent=p.name;
+      const epc=document.createElement('td');epc.className='epc-cell';epc.textContent=p.epc;
+      tr.append(choose,bib,name,epc);tableBody.append(tr);
+    });
+    updateSelection();
+  }catch(e){setMessage('Impossible de charger les participants : '+e.message,true)}
+}
+async function renameSelected(){
+  const p=selectedParticipant();
+  if(!p)return;
+  const name=prompt('Nouveau nom du participant :',p.name);
+  if(name===null)return;
+  const cleaned=name.trim();
+  if(!cleaned||cleaned.length>120){alert('Nom invalide.');return}
+  const bib=prompt('Numéro de dossard (vide = aucun) :',p.bib||'');
+  if(bib===null)return;
+  try{
+    await api('/api/participants/rename',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({epc:p.epc,name:cleaned,bib:bib.trim()})
+    });
+    setMessage('Participant modifié avec succès.');
+    await refresh();
+  }catch(e){alert(e.message)}
+}
+async function deleteSelected(){
+  const p=selectedParticipant();
+  if(!p||!confirm('Supprimer le participant '+p.name+' ?'))return;
+  try{
+    await api('/api/participants/delete',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({epc:p.epc})
+    });
+    selectedEpc=null;
+    setMessage('Participant supprimé.');
+    await refresh();
+  }catch(e){alert(e.message)}
+}
+async function startScan(){
+  clearInterval(timer);timer=null;token=null;
+  saveBtn.disabled=true;
+  document.getElementById('badge-info').textContent='';
+  scanBtn.disabled=true;
+  try{
+    const j=await api('/api/scan/start',{method:'POST'});
+    token=j.token;
+    setMessage('Recherche en cours (15 secondes)…');
+    timer=setInterval(poll,500);
+  }catch(e){setMessage(e.message,true);scanBtn.disabled=false}
+}
+async function poll(){
+  if(!token)return;
+  try{
+    const j=await api('/api/scan/status?token='+encodeURIComponent(token));
+    if(j.status==='waiting')return;
+    clearInterval(timer);timer=null;scanBtn.disabled=false;
+    if(j.status==='ready'){
+      document.getElementById('badge-info').textContent='Badge : '+j.epc;
+      setMessage('Badge détecté ! Saisis son nom puis enregistre.');
+      saveBtn.disabled=false;
+    }else{
+      token=null;
+      setMessage(j.status==='multiple'?'Plusieurs badges détectés. Éloigne les autres badges puis recommence.':'Aucun badge détecté. Réessaie.',true);
+    }
+  }catch(e){clearInterval(timer);timer=null;scanBtn.disabled=false;setMessage(e.message,true)}
+}
+async function save(){
+  const name=document.getElementById('name').value.trim();
+  const bib=document.getElementById('bib').value.trim();
+  if(!name){setMessage('Saisis un nom.',true);return}
+  if(!token){setMessage('Scanne d’abord un badge.',true);return}
+  saveBtn.disabled=true;
+  try{
+    await api('/api/scan/confirm',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,name,bib})
+    });
+    setMessage('Participant enregistré !');
+    document.getElementById('badge-info').textContent='';
+    document.getElementById('name').value='';
+    document.getElementById('bib').value='';
+    token=null;
+    await refresh();
+  }catch(e){setMessage(e.message,true);saveBtn.disabled=false}
+}
+refresh();
+</script>
+</body></html>

@@ -1,0 +1,38 @@
+VISION MARATHON : VERSION RUST (PRÉ-VERSION, ÉTAPE 1)
+====================================================
+
+Un seul fichier, sans installation. Même interface, mêmes réglages (config.ini)
+et mêmes données (competition.db) que la version Python : on peut passer de
+l'une à l'autre en copiant ces deux fichiers.
+
+Inclus : lecteur RFID, comptage des tours, inscriptions, deux caméras en
+direct, photo + vidéo à chaque passage, initialisation des caméras, réglages,
+exports CSV, journal de diagnostic.
+
+Pas encore inclus : la lecture des dossards par la caméra (étape 2).
+En attendant, utilisez la version Python (v1.x) si vous en avez besoin.
+
+
+WINDOWS
+-------
+Décompresser, puis double-cliquer sur VisionMarathon.exe.
+Le navigateur s'ouvre sur http://127.0.0.1:5000
+Si Windows affiche « Windows a protégé votre ordinateur » : « Informations
+complémentaires » puis « Exécuter quand même » (application non signée).
+
+
+LINUX ET RASPBERRY PI (64 bits)
+-------------------------------
+  tar xzf VisionMarathon-rust-*.tar.gz
+  sudo usermod -aG dialout,video $USER     (une seule fois, puis redémarrer)
+  cd VisionMarathon && ./VisionMarathon
+
+Ouvrir http://127.0.0.1:5000. Arrêter : Ctrl+C.
+
+
+PREMIER LANCEMENT
+-----------------
+La page « Initialisation » s'ouvre : elle montre le lecteur RFID et une photo
+de chaque caméra branchée. Choisir le rôle de chaque caméra, puis valider.
+
+En cas de problème : Réglages > télécharger le journal de diagnostic.

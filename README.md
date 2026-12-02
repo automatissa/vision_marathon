@@ -63,3 +63,12 @@ git push origin v1.1.0
 ```
 
 GitHub construit alors les trois versions (Windows, Linux, Raspberry Pi), vérifie que chacune démarre et lit un dossard (`--selftest`), puis les publie dans les Releases (voir `.github/workflows/release.yml`).
+
+## Version Rust (branche `rust`, en cours)
+
+Réécriture en Rust pour le long terme : un seul fichier de 5 Mo sans Python, mêmes pages, même API, même `config.ini` et même `competition.db`. Les images JPEG des caméras sont transmises telles quelles aux aperçus et aux vidéos (aucun décodage / ré-encodage).
+
+- Étape 1 (faite) : RFID, comptage des tours, inscriptions, deux caméras, vidéos / photos, initialisation, réglages, exports, journal.
+- Étape 2 : lecture des dossards (OCR) en Rust.
+
+Construire : `cd rust && cargo build --release` (Linux : paquet `libclang-dev` nécessaire). Tests : `cargo test`.

@@ -1,0 +1,33 @@
+[package]
+name = "vision_marathon"
+version = "2.0.0-alpha.1"
+edition = "2021"
+description = "Chronométrage RFID + caméras (réécriture en Rust)"
+license = "MIT"
+
+[[bin]]
+name = "VisionMarathon"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+# Sans libudev : on lit les identifiants USB directement dans /sys (une dépendance de moins sur le Pi).
+serialport = { version = "4", default-features = false }
+nokhwa = { version = "0.10", features = ["input-native"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rand = "0.9"
+futures-util = "0.3"
+bytes = "1"
+webbrowser = "1"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
