@@ -278,7 +278,7 @@ def preview_jpeg():
     return buf.tobytes()
 
 
-def ocr_worker(camera, on_bib, on_status):
+def _ocr_worker(camera, on_bib, on_status):
     try:
         from rapidocr_onnxruntime import RapidOCR
         engine = RapidOCR()
@@ -357,3 +357,15 @@ def start(on_bib, on_status=lambda s: None, is_registered=None):
     threading.Thread(target=ocr_worker, args=(camera, on_bib, on_status),
                      daemon=True, name='ocr').start()
     return camera
+
+
+def ocr_worker(camera, on_bib, on_status):
+    """Lecture des dossards : relancé automatiquement après une erreur imprévue."""
+    import journal
+    while True:
+        try:
+            _ocr_worker(camera, on_bib, on_status)
+            return
+        except Exception as exc:
+            journal.log(f'Erreur (Lecture des dossards) : {exc!r}, redémarrage dans 2 s')
+            time.sleep(2)

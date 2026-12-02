@@ -11,6 +11,7 @@ l'afficher dans la page Vidéos.
 """
 import os
 import queue
+import shutil
 import threading
 import time
 from collections import deque
@@ -26,6 +27,8 @@ import config
 MODES = ('video', 'photo', 'off')
 BUFFER_EXTRA = 6.0          # secondes gardées en plus du « avant » (retard de détection)
 MAX_JOBS = 40               # clips en cours en même temps (gros peloton)
+MIN_FREE_BYTES = 500_000_000   # sous 500 Mo libres, on n'enregistre plus (disque plein = plantages)
+_disk = {'time': 0.0, 'free': None}
 
 _state = {'status': 'Non utilisée', 'recording': 0, 'saved': 0, 'last_error': None}
 _lock = threading.Lock()
@@ -110,6 +113,11 @@ def trigger(instant, epc=None, lap=None, passage_id=None, kind='passage'):
     Ne bloque pas : appelé depuis le comptage des tours."""
     if not enabled():
         return False
+    free = free_bytes()
+    if free is not None and free < MIN_FREE_BYTES:
+        with _lock:
+            _state['last_error'] = f'Disque presque plein ({free // 1_000_000} Mo libres) : enregistrement arrêté'
+        return False
     before = before_seconds() if mode() == 'video' else 0.0
     after = after_seconds() if mode() == 'video' else 0.5
     with _lock:
@@ -122,6 +130,32 @@ def trigger(instant, epc=None, lap=None, passage_id=None, kind='passage'):
                       'kind': kind, 'mode': mode(), 'created': datetime.now()})
         _state['recording'] = len(_jobs)
     return True
+
+
+def free_bytes():
+    """Espace libre sur le disque des vidéos (relu toutes les 10 s)."""
+    now = time.monotonic()
+    if now - _disk['time'] > 10:
+        target = folder()
+        while not target.exists() and target != target.parent:
+            target = target.parent
+        try:
+            _disk['free'] = shutil.disk_usage(target).free
+        except OSError:
+            _disk['free'] = None
+        _disk['time'] = now
+    return _disk['free']
+
+
+def _sweep(now, force=False):
+    """Termine les clips dont la fin est passée, même si la caméra n'envoie
+    plus d'images (sinon ils resteraient « en cours » pour toujours)."""
+    with _lock:
+        finished = [job for job in _jobs if force or now > job['end'] + 1.0]
+        for job in finished:
+            _jobs.remove(job)
+            _writer_queue.put(job)
+        _state['recording'] = len(_jobs)
 
 
 def _keep_frame(frame, now):
@@ -150,12 +184,14 @@ def _keep_frame(frame, now):
         _state['recording'] = len(_jobs)
 
 
-def capture_worker():
+def _capture_worker():
     last = 0.0
     kept = 0.0
     while not cameras.stop.is_set():
+        _sweep(time.monotonic())
         src = _source_camera()
         if src is None or not enabled():
+            _sweep(0, force=True)            # caméra retirée : on écrit ce qui a été filmé
             with _lock:
                 _buffer.clear()
             time.sleep(0.5)
@@ -232,7 +268,7 @@ def write_job(job):
     return item
 
 
-def writer_worker():
+def _writer_worker():
     while True:
         job = _writer_queue.get()
         try:
@@ -299,9 +335,33 @@ def start(on_status=lambda s: None, on_saved=None, resolve=None):
         on_status(text)
 
     _camera = cameras.Camera('video', device, report, size,
-                             idle_status='Non utilisée')
+                             idle_status='Non utilisée', fps_getter=lambda: max(fps(), 15))
     _camera.reconnect = reconnect
     _camera.start()
     threading.Thread(target=capture_worker, daemon=True, name='media-capture').start()
     threading.Thread(target=writer_worker, daemon=True, name='media-writer').start()
     return _camera
+
+
+def capture_worker():
+    """Caméra vidéo : relancé automatiquement après une erreur imprévue."""
+    import journal
+    while True:
+        try:
+            _capture_worker()
+            return
+        except Exception as exc:
+            journal.log(f'Erreur (Caméra vidéo) : {exc!r}, redémarrage dans 2 s')
+            time.sleep(2)
+
+
+def writer_worker():
+    """Écriture des vidéos : relancé automatiquement après une erreur imprévue."""
+    import journal
+    while True:
+        try:
+            _writer_worker()
+            return
+        except Exception as exc:
+            journal.log(f'Erreur (Écriture des vidéos) : {exc!r}, redémarrage dans 2 s')
+            time.sleep(2)

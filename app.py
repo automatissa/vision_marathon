@@ -17,6 +17,7 @@ from flask import Flask, Response, jsonify, render_template, render_template_str
 
 import cameras
 import config
+import journal
 import media
 import vision
 from vision import normalize_bib
@@ -253,7 +254,7 @@ def record_detection(epc, source, now):
         state['last_passage'][epc] = {'id': cur.lastrowid, 'source': source}
         media.trigger(now, epc=epc, lap=lap, passage_id=cur.lastrowid)   # photo / clip du passage
         state['armed'][key] = False
-        print(f'TOUR {lap}: {epc} ({source}) - {lap_seconds:.2f} s', flush=True)
+        journal.log(f'TOUR {lap}: {epc} ({source}) - {lap_seconds:.2f} s')   # ne bloque jamais (voir journal.py)
 
 
 def mark_seen_by_both(epc, source, now):
@@ -298,7 +299,7 @@ def find_serial_port():
     return usb[0] if usb else None
 
 
-def reader_worker():
+def _reader_worker():
     while True:
         reader_reconnect.clear()
         port = find_serial_port()
@@ -709,7 +710,8 @@ def media_photo(media_id):
     if not row or not row[1] or not os.path.exists(row[1]):
         return jsonify(error='Photo introuvable.'), 404
     from flask import send_file
-    return send_file(row[1], mimetype='image/jpeg')
+    resp = send_file(row[1], mimetype='image/jpeg', max_age=86400)   # photo jamais modifiée : gardée en cache
+    return resp
 
 
 @app.get('/medias/<int:media_id>/video.avi')
@@ -778,6 +780,35 @@ def manual_media():
     if not media.trigger(time.monotonic(), kind='manuel'):
         return jsonify(error='Enregistrement impossible pour le moment.'), 409
     return jsonify(ok=True, seconds=media.after_seconds() if media.mode() == 'video' else 0.5)
+
+
+def _no_image_jpeg():
+    img = np.full((360, 640, 3), 45, np.uint8)
+    cv2.putText(img, 'Aucune image', (200, 190), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (200, 200, 200), 2)
+    return cv2.imencode('.jpg', img)[1].tobytes()
+
+
+def _jpeg_response(data):
+    return Response(data, mimetype='image/jpeg', headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/camera.jpg')
+def camera_snapshot():
+    """Image actuelle de la caméra des dossards (avec les dossards lus).
+    La page la redemande quelques fois par seconde : contrairement à un flux
+    continu, aucune connexion ne reste ouverte (les navigateurs n'en
+    autorisent que 6 par site : au-delà, toute la page se figeait)."""
+    return _jpeg_response(vision.preview_jpeg())
+
+
+@app.get('/media/apercu.jpg')
+def media_snapshot():
+    src = media._source_camera()
+    frame = src.frame if src is not None else None
+    if frame is None:
+        return _jpeg_response(_no_image_jpeg())
+    img = cv2.resize(frame, (640, int(frame.shape[0] * 640 / frame.shape[1])))
+    return _jpeg_response(cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes())
 
 
 @app.get('/media/apercu.mjpg')
@@ -940,12 +971,14 @@ def ranking():
 @app.get('/api/status')
 def status():
     rows, _ = ranking()
-    with lock:
+    extra = dict(camera_rate=vision.ocr_rate(), media=media.status(), system=system_info(),
+                 boot_id=BOOT_ID)
+    with lock:                       # verrou tenu le moins longtemps possible
         elapsed = (time.monotonic() - state['started_mono']) if state['running'] else state['stopped_elapsed']
-        return jsonify(running=state['running'], elapsed=elapsed, reader=state['reader'],
-                       camera=state['camera'], camera_recent=list(state['camera_recent']),
-                       participants=rows, unknown=list(state['unknown'].keys())[-10:],
-                       camera_rate=vision.ocr_rate(), media=media.status(), boot_id=BOOT_ID)
+        data = dict(running=state['running'], elapsed=elapsed, reader=state['reader'],
+                    camera=state['camera'], camera_recent=list(state['camera_recent']),
+                    participants=rows, unknown=list(state['unknown'].keys())[-10:])
+    return jsonify(**data, **extra)
 
 
 def fmt_time(seconds):
@@ -1325,31 +1358,92 @@ def open_browser(url):
     threading.Timer(1.5, webbrowser.open, args=(url,)).start()
 
 
+def reader_worker():
+    """Lecteur RFID : relancé automatiquement après une erreur imprévue."""
+    import journal
+    while True:
+        try:
+            _reader_worker()
+            return
+        except Exception as exc:
+            journal.log(f'Erreur (Lecteur RFID) : {exc!r}, redémarrage dans 2 s')
+            time.sleep(2)
+
+
+def system_info():
+    """Température du processeur (Raspberry Pi / Linux) et espace disque libre."""
+    info = {'temperature': None, 'disk_free': None}
+    try:
+        with open('/sys/class/thermal/thermal_zone0/temp') as f:
+            info['temperature'] = round(int(f.read().strip()) / 1000)
+    except (OSError, ValueError):
+        pass
+    try:
+        import shutil
+        info['disk_free'] = shutil.disk_usage(config.DATA_DIR).free
+    except OSError:
+        pass
+    return info
+
+
+_watch = {'lock_alerts': 0, 'camera_alerts': set()}
+
+
+def watchdog():
+    """Surveille les blocages et les écrit dans journal.txt (avec l'endroit
+    exact du code), pour pouvoir comprendre un problème après coup.
+    Affiche aussi « image figée » quand une caméra ne donne plus d'image."""
+    while True:
+        time.sleep(5)
+        if lock.acquire(timeout=10):
+            lock.release()
+        elif _watch['lock_alerts'] < 5:
+            _watch['lock_alerts'] += 1
+            journal.dump_threads('le comptage des tours est bloqué depuis plus de 10 s')
+        for cam in (vision._camera, media._camera):
+            if cam is None:
+                continue
+            stalled = cam.stalled_for()
+            if stalled > cameras.STALL_SECONDS:
+                cam.status = f'Image figée depuis {int(stalled)} s (câble / port USB ?)'
+                cam._report(cam.status)
+                if cam.name not in _watch['camera_alerts']:
+                    _watch['camera_alerts'].add(cam.name)
+                    journal.dump_threads(f'caméra {cam.name} figée')
+            elif cam.name in _watch['camera_alerts']:
+                _watch['camera_alerts'].discard(cam.name)       # la caméra est repartie
+                if cam.frame is not None and cam.connected_status:
+                    cam.on_status(cam.connected_status)
+                    journal.log(f'Caméra {cam.name} : images de nouveau reçues')
+
+
+@app.get('/journal.txt')
+def journal_file():
+    """Journal de l'application (à envoyer en cas de problème)."""
+    from flask import send_file
+    if not journal.path().exists():
+        journal.log('Journal créé')
+        time.sleep(0.3)
+    return send_file(journal.path(), mimetype='text/plain', as_attachment=True,
+                     download_name='journal_vision_marathon.txt', max_age=0)
+
+
 def main():
+    journal.disable_windows_quick_edit()          # un clic dans la console ne fige plus l'appli
+    journal.enable_crash_dump()
+    journal.start()
     host = config.get('serveur', 'hote') or '127.0.0.1'
     port = config.get_int('serveur', 'port', 5000)
     url = f'http://127.0.0.1:{port}'
-
-    connect_db().close()
-    threading.Thread(target=reader_worker, daemon=True).start()
-    vision.start(on_bib=process_bib, on_status=set_camera_status, is_registered=is_registered)
-    media.start(on_saved=save_media, resolve=resolve_epc)
-    threading.Thread(target=_init_watchdog, daemon=True).start()
-
-    print(f'Vision Marathon {config.VERSION}')
-    print(f'Données et réglages : {config.DATA_DIR}')
-    print(f'Ouvre {url} dans le navigateur.')
-    if host == '0.0.0.0' and local_ip():
-        print(f'Depuis un autre appareil du réseau : http://{local_ip()}:{port}')
-    print('Ferme cette fenêtre (ou Ctrl+C) pour arrêter.', flush=True)
     restarted = os.environ.pop('VM_RESTARTED', None) == '1'
-    if config.get_bool('serveur', 'ouvrir_navigateur') and not restarted:
-        open_browser(url)
 
+    # Le port d'abord : si l'application tourne déjà, on s'arrête AVANT
+    # d'ouvrir le lecteur RFID et les caméras (sinon on les prendrait à l'autre).
     from waitress import create_server            # serveur de production (Windows et Linux)
     for attempt in range(15):
         try:
-            server = create_server(app, host=host, port=port, threads=16, ident='VisionMarathon')
+            server = create_server(app, host=host, port=port, threads=24, ident='VisionMarathon',
+                                   channel_timeout=30)
             break
         except OSError:
             # Après un redémarrage depuis la page Réglages, l'ancien processus
@@ -1357,6 +1451,23 @@ def main():
             if not restarted or attempt == 14:
                 raise
             time.sleep(1)
+
+    connect_db().close()
+    threading.Thread(target=reader_worker, daemon=True, name='rfid').start()
+    vision.start(on_bib=process_bib, on_status=set_camera_status, is_registered=is_registered)
+    media.start(on_saved=save_media, resolve=resolve_epc)
+    threading.Thread(target=_init_watchdog, daemon=True, name='init-watchdog').start()
+    threading.Thread(target=watchdog, daemon=True, name='watchdog').start()
+
+    journal.log(f'Vision Marathon {config.VERSION} démarré')
+    print(f'Vision Marathon {config.VERSION}')
+    print(f'Données et réglages : {config.DATA_DIR}')
+    print(f'Ouvre {url} dans le navigateur.')
+    if host == '0.0.0.0' and local_ip():
+        print(f'Depuis un autre appareil du réseau : http://{local_ip()}:{port}')
+    print('Ferme cette fenêtre (ou Ctrl+C) pour arrêter.', flush=True)
+    if config.get_bool('serveur', 'ouvrir_navigateur') and not restarted:
+        open_browser(url)
     RUNNING_SERVER.update(host=host, port=port)
     server.run()
 
@@ -1397,3 +1508,4 @@ if __name__ == '__main__':
         if config.FROZEN:                          # garder la fenêtre ouverte pour lire l'erreur
             input('Appuie sur Entrée pour fermer...')
         raise
+

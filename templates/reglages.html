@@ -149,6 +149,7 @@
       <p><button type="button" onclick="restartApp()">Redémarrer l'application</button></p>
     </div>
     <p class="help">Version <span id="version"></span> · Données et réglages : <code id="data-dir"></code></p>
+    <p class="help">En cas de problème : <a href="/journal.txt">⬇ télécharger le journal de diagnostic</a> et l'envoyer. Il indique ce que faisait l'application, et l'endroit exact d'un éventuel blocage.</p>
   </section>
 </main>
 
@@ -265,9 +266,23 @@ function clearZone() { zone = null; drawZone(); }
 window.addEventListener('resize', drawZone);
 
 // ---- Aperçu et état des appareils
-function startPreview() { img.src = '/camera.mjpg?t=' + Date.now(); }
-img.onerror = () => setTimeout(startPreview, 2000);
-img.onload = drawZone;
+// Aperçu en direct : une image à la fois, redemandée quand la précédente est
+// arrivée (environ 5 par seconde). Aucune connexion ne reste ouverte : les
+// navigateurs n'en autorisent que 6 par site, au-delà toute la page se figeait.
+function livePreview(img, url, onFrame) {
+  let on = true, timer = null;
+  function next() {
+    clearTimeout(timer);
+    if (!on) return;
+    if (document.hidden) { timer = setTimeout(next, 1000); return; }   // onglet caché : pause
+    img.src = url + '?t=' + Date.now();
+  }
+  img.onload = () => { if (onFrame) onFrame(); timer = setTimeout(next, 200); };
+  img.onerror = () => { timer = setTimeout(next, 2000); };
+  next();
+  return { start() { if (!on) { on = true; next(); } }, stop() { on = false; clearTimeout(timer); img.removeAttribute('src'); } };
+}
+
 async function refreshStatus() {
   try {
     const j = await (await fetch('/api/status')).json();
@@ -309,7 +324,7 @@ async function restartApp() {
 }
 
 load();
-startPreview();
+livePreview(img, '/camera.jpg', drawZone);
 refreshStatus();
 setInterval(refreshStatus, 1000);
 </script>

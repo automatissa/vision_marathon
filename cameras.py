@@ -19,6 +19,11 @@ except AttributeError:
     pass
 
 paused = threading.Event()   # initialisation en cours : caméras libérées
+# Ouvrir deux caméras en même temps depuis deux fils peut bloquer certains
+# pilotes (DirectShow sous Windows) : on les ouvre l'une après l'autre.
+_open_lock = threading.Lock()
+CAPTURE_FPS = 15             # images par seconde demandées à chaque caméra
+STALL_SECONDS = 5.0          # plus d'image depuis 5 s = caméra figée
 stop = threading.Event()     # arrêt de l'application (redémarrage)
 
 QUALITIES = {'standard': (640, 480), 'hd': (1280, 720)}
@@ -70,13 +75,35 @@ def candidates():
     return found
 
 
-def open_capture(device, size):
-    cap = cv2.VideoCapture(device, backend())
-    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+def _configure(cap, size, fps=CAPTURE_FPS):
+    mjpg = cv2.VideoWriter_fourcc(*'MJPG')
+    # Format compressé MJPG : sans lui, deux caméras saturent le bus USB et
+    # l'image se fige. Certains pilotes ne l'acceptent qu'avant la taille,
+    # d'autres qu'après : on le demande deux fois.
+    cap.set(cv2.CAP_PROP_FOURCC, mjpg)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
+    cap.set(cv2.CAP_PROP_FOURCC, mjpg)
+    cap.set(cv2.CAP_PROP_FPS, fps)             # moins d'images = moins de débit USB et de calcul
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    return cap
+
+
+def fourcc_name(cap):
+    code = int(cap.get(cv2.CAP_PROP_FOURCC) or 0)
+    name = ''.join(chr((code >> (8 * i)) & 0xFF) for i in range(4)).strip('\x00 ')
+    return name if name.isprintable() and name else '?'
+
+
+def open_capture(device, size, fps=CAPTURE_FPS):
+    with _open_lock:
+        cap = cv2.VideoCapture(device, backend())
+        if cap.isOpened():
+            _configure(cap, size, fps)
+            # Format non compressé à grande taille : on redescend en 640x480
+            # pour ne pas saturer l'USB quand deux caméras tournent.
+            if fourcc_name(cap) not in ('MJPG', '?') and size[0] > 640:
+                _configure(cap, (640, 480), fps)
+        return cap
 
 
 def snapshot(value, size=(640, 480)):
@@ -108,10 +135,12 @@ class Camera:
     device_getter() -> périphérique OpenCV, ou None si la caméra n'est pas
     utilisée (rôle « aucune » ou partagée avec l'autre caméra)."""
 
-    def __init__(self, name, device_getter, on_status, size_getter, idle_status='Non utilisée'):
+    def __init__(self, name, device_getter, on_status, size_getter, idle_status='Non utilisée',
+                 fps_getter=lambda: CAPTURE_FPS):
         self.name = name
         self.device_getter = device_getter
         self.size_getter = size_getter
+        self.fps_getter = fps_getter
         self.idle_status = idle_status
         self._report = on_status
         self.status = 'Initialisation'
@@ -120,6 +149,9 @@ class Camera:
         self.frame = None
         self.frame_time = 0.0
         self.thread = None
+        self.info = ''
+        self.connected_status = ''
+        self.reading_since = None    # lecture en cours depuis... (détection d'une caméra figée)
 
     def on_status(self, text):
         self.status = text
@@ -133,6 +165,32 @@ class Camera:
         self.reconnect.wait(seconds)
 
     def run(self):
+        """Boucle de la caméra. Une erreur imprévue (pilote, câble) ne doit
+        jamais arrêter la caméra pour de bon : on la note et on recommence."""
+        while not stop.is_set():
+            try:
+                self._run()
+            except Exception as exc:
+                self._release()              # sinon la caméra reste « occupée » et ne repart jamais
+                self._clear()
+                self.reading_since = None
+                self.on_status(f'Erreur caméra : {exc} (nouvel essai dans 2 s)')
+                try:
+                    import journal
+                    journal.log(f'Erreur caméra {self.name} : {exc!r}')
+                except Exception:
+                    pass
+                self._wait(2)
+
+    def _release(self):
+        cap, self._cap = getattr(self, '_cap', None), None
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+    def _run(self):
         while not stop.is_set():
             self.reconnect.clear()
             if paused.is_set():
@@ -147,19 +205,25 @@ class Camera:
                 self.on_status(self.idle_status)
                 self._wait(2)
                 continue
-            cap = open_capture(device, self.size_getter())
+            cap = self._cap = open_capture(device, self.size_getter(), self.fps_getter())
             if not cap.isOpened():
-                cap.release()
+                self._release()
                 self.on_status(f'Déconnectée : caméra {device} introuvable')
                 self._wait(2)          # réessaie dans 2 s, ou tout de suite si le réglage change
                 continue
-            self.on_status(f'Connectée ({device})')
+            fmt = fourcc_name(cap)
+            w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            self.info = f'{w}×{h} {fmt}'
+            self.connected_status = f'Connectée ({device}, {self.info})'
+            self.on_status(self.connected_status)
             while True:
                 if self.reconnect.is_set() or stop.is_set() or paused.is_set():
                     self._clear()
                     break
+                self.reading_since = time.monotonic()
                 ok, frame = cap.read()
                 now = time.monotonic()
+                self.reading_since = None
                 if not ok:
                     self.on_status('Déconnectée : plus d’image')
                     self._clear()    # l'aperçu affiche « Aucune image »
@@ -167,7 +231,7 @@ class Camera:
                 with self.cond:
                     self.frame, self.frame_time = frame, now
                     self.cond.notify_all()
-            cap.release()
+            self._release()
             if not (self.reconnect.is_set() or paused.is_set()):
                 self._wait(2)
         self.on_status('Arrêtée')
@@ -182,6 +246,11 @@ class Camera:
         with self.cond:
             self.cond.wait_for(lambda: self.frame_time > after, timeout=1.0)
             return self.frame, self.frame_time
+
+    def stalled_for(self):
+        """Secondes passées bloqué dans la lecture d'une image (0 si tout va bien)."""
+        since = self.reading_since
+        return time.monotonic() - since if since else 0.0
 
     def is_released(self):
         """La caméra est-elle libérée (pour l'initialisation) ?"""

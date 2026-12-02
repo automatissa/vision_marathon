@@ -76,7 +76,8 @@ def main(exe):
         else:
             subprocess.run(['pkill', '-f', os.path.abspath(exe)], capture_output=True)
         time.sleep(2)
-        for name in ('config.ini', 'competition.db', 'competition.db-wal', 'competition.db-shm'):
+        for name in ('config.ini', 'competition.db', 'competition.db-wal', 'competition.db-shm',
+                     'journal.txt', 'journal.old.txt', 'journal.crash.txt'):
             try:
                 os.remove(os.path.join(folder, name))   # ne pas livrer les fichiers du test
             except OSError:

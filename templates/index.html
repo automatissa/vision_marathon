@@ -29,6 +29,10 @@
     .tag.unknown { background: #fde2e1; color: #b42318; }
     .preview { margin: 12px 0; }
     .preview img { display: block; width: 100%; max-width: 640px; border-radius: 10px; background: #2d2d2d; aspect-ratio: 16 / 9; }
+    .cams { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin: 12px 0; }
+    .cams figure { margin: 0; }
+    .cams img { display: block; width: 100%; border-radius: 10px; background: #2d2d2d; aspect-ratio: 4 / 3; object-fit: contain; }
+    .cams figcaption { font-size: .9rem; color: #607085; margin-top: 6px; }
   </style>
 </head>
 <body>
@@ -43,6 +47,7 @@
     <div id="reader" class="muted">Connexion au lecteur…</div>
     <div id="camera" class="muted">Connexion à la caméra…</div>
     <div id="media" class="muted"></div>
+    <div id="system" class="muted"></div>
     <div id="clock" class="clock">00:00.00</div>
     <div id="state">Course arrêtée</div>
     <button id="start" onclick="action('start')">▶ Démarrer une nouvelle course</button>
@@ -65,10 +70,11 @@
   </section>
 
   <section class="panel">
-    <h2>Caméra des dossards</h2>
-    <button id="preview-toggle" onclick="togglePreview()">Masquer l'aperçu</button>
-    <div id="preview-wrap" class="preview">
-      <img id="preview" alt="Aperçu de la caméra">
+    <h2>Caméras en direct</h2>
+    <button id="preview-toggle" onclick="togglePreview()">Masquer les aperçus</button>
+    <div id="preview-wrap" class="cams">
+      <figure><img id="preview" alt="Caméra des dossards"><figcaption>Caméra des dossards · <span id="cap-bib"></span></figcaption></figure>
+      <figure><img id="preview-media" alt="Caméra vidéo / photos"><figcaption>Caméra vidéo / photos · <span id="cap-media"></span></figcaption></figure>
     </div>
     <p class="muted">En <span style="color:#3cc83c;font-weight:600">vert</span> : dossard inscrit lu. En <span style="color:#ff9600;font-weight:600">orange</span> : numéro lu mais pas inscrit (souvent une erreur de lecture). En gris : autre texte détecté, ignoré. En <span style="color:#0078ff;font-weight:600">bleu</span> : zone analysée (réglable dans <a href="/reglages">Réglages</a>).</p>
     <h3>Dernières lectures</h3>
@@ -108,6 +114,12 @@ async function refresh() {
     last = j;
     updated = performance.now();
     $('reader').textContent = 'Lecteur : ' + j.reader;
+    $('cap-bib').textContent = j.camera || '';
+    if (j.media) $('cap-media').textContent = j.media.status;
+    if (j.system) $('system').textContent = 'Système : ' + [
+      j.system.temperature != null ? `processeur ${j.system.temperature} °C` + (j.system.temperature >= 80 ? ' ⚠ trop chaud (ventilateur ?)' : '') : null,
+      j.system.disk_free != null ? `disque libre ${(j.system.disk_free / 1e9).toFixed(1)} Go` + (j.system.disk_free < 1e9 ? ' ⚠' : '') : null,
+    ].filter(Boolean).join(' · ');
     if (j.media) $('media').textContent = 'Caméra vidéo : ' + j.media.status +
       (j.media.recording ? ` · ● ${j.media.recording} enregistrement(s) en cours` : '') + (j.media.error ? ' · ⚠ ' + j.media.error : '');
     $('camera').textContent = 'Caméra des dossards : ' + (j.camera || 'inconnue') +
@@ -157,16 +169,31 @@ setInterval(refresh, 400);
 refresh();
 
 // Aperçu caméra : le flux se reconnecte tout seul si l'appli redémarre.
+// Aperçu en direct : une image à la fois, redemandée quand la précédente est
+// arrivée (environ 5 par seconde). Aucune connexion ne reste ouverte : les
+// navigateurs n'en autorisent que 6 par site, au-delà toute la page se figeait.
+function livePreview(img, url, onFrame) {
+  let on = true, timer = null;
+  function next() {
+    clearTimeout(timer);
+    if (!on) return;
+    if (document.hidden) { timer = setTimeout(next, 1000); return; }   // onglet caché : pause
+    img.src = url + '?t=' + Date.now();
+  }
+  img.onload = () => { if (onFrame) onFrame(); timer = setTimeout(next, 200); };
+  img.onerror = () => { timer = setTimeout(next, 2000); };
+  next();
+  return { start() { if (!on) { on = true; next(); } }, stop() { on = false; clearTimeout(timer); img.removeAttribute('src'); } };
+}
 let previewOn = true;
-function startPreview() { $('preview').src = '/camera.mjpg?t=' + Date.now(); }
-$('preview').onerror = () => { if (previewOn) setTimeout(startPreview, 2000); };
+const preview = livePreview($('preview'), '/camera.jpg');
+const previewMedia = livePreview($('preview-media'), '/media/apercu.jpg');
 function togglePreview() {
   previewOn = !previewOn;
   $('preview-wrap').hidden = !previewOn;
-  $('preview-toggle').textContent = previewOn ? "Masquer l'aperçu" : "Afficher l'aperçu";
-  if (previewOn) startPreview(); else $('preview').removeAttribute('src');  // coupe le flux
+  $('preview-toggle').textContent = previewOn ? 'Masquer les aperçus' : 'Afficher les aperçus';
+  if (previewOn) { preview.start(); previewMedia.start(); } else { preview.stop(); previewMedia.stop(); }
 }
-startPreview();
 </script>
 </body>
 </html>

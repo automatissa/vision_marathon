@@ -63,7 +63,7 @@ jobs:
         run: |
           cd dist/VisionMarathon
           if [ "$RUNNER_OS" = "Windows" ]; then ./VisionMarathon.exe --selftest; else ./VisionMarathon --selftest; fi
-          rm -rf competition.db* config.ini medias
+          rm -rf competition.db* config.ini medias journal*.txt
 
       - name: Test de fumée (démarrage, pages, réglages, redémarrage)
         shell: bash

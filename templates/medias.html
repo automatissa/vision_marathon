@@ -77,13 +77,19 @@ function message(text, error = false) { $('message').textContent = text; $('mess
 const size = b => b > 1e9 ? (b / 1e9).toFixed(1) + ' Go' : (b / 1e6).toFixed(0) + ' Mo';
 const KIND = {passage: 'Passage', manuel: 'Manuel'};
 
-async function load() {
+let signature = null;
+async function load(force = false) {
   const j = await (await fetch('/api/medias?q=' + encodeURIComponent($('q').value))).json();
   $('status').textContent = 'État : ' + j.status.status +
     (j.status.recording ? ` · ${j.status.recording} enregistrement(s) en cours` : '') +
     (j.status.error ? ' · ⚠ ' + j.status.error : '');
   $('manual').disabled = !j.status.enabled;
   $('usage').textContent = `${j.items.length} affiché(s) · ${j.files} fichier(s), ${size(j.disk_bytes)} · dossier : ${j.folder}`;
+  // On ne reconstruit la liste que si elle a changé (sinon chaque actualisation
+  // redemandait toutes les photos au serveur).
+  const sig = JSON.stringify(j.items.map(m => [m.id, m.has_photo, m.has_video]));
+  if (!force && sig === signature) return;
+  signature = sig;
   const list = $('list');
   list.replaceChildren();
   if (!j.items.length) { list.textContent = 'Aucun enregistrement.'; return; }
@@ -114,7 +120,7 @@ async function load() {
     list.append(card);
   }
 }
-function debounce() { clearTimeout(timer); timer = setTimeout(load, 300); }
+function debounce() { clearTimeout(timer); timer = setTimeout(() => load(true), 300); }
 
 function play(id) { current = id; $('player-dl').href = `/medias/${id}/video.avi`; $('player').style.display = 'flex'; replay(); }
 function replay() { $('player-img').src = `/medias/${current}/lecture.mjpg?t=` + Date.now(); }
@@ -136,11 +142,25 @@ async function deleteAll() {
   message(`${j.deleted} enregistrement(s) supprimé(s).`); load();
 }
 
-function startLive() { $('live').src = '/media/apercu.mjpg?t=' + Date.now(); }
-$('live').onerror = () => setTimeout(startLive, 2000);
-startLive();
+// Aperçu en direct : une image à la fois, redemandée quand la précédente est
+// arrivée (environ 5 par seconde). Aucune connexion ne reste ouverte : les
+// navigateurs n'en autorisent que 6 par site, au-delà toute la page se figeait.
+function livePreview(img, url, onFrame) {
+  let on = true, timer = null;
+  function next() {
+    clearTimeout(timer);
+    if (!on) return;
+    if (document.hidden) { timer = setTimeout(next, 1000); return; }   // onglet caché : pause
+    img.src = url + '?t=' + Date.now();
+  }
+  img.onload = () => { if (onFrame) onFrame(); timer = setTimeout(next, 200); };
+  img.onerror = () => { timer = setTimeout(next, 2000); };
+  next();
+  return { start() { if (!on) { on = true; next(); } }, stop() { on = false; clearTimeout(timer); img.removeAttribute('src'); } };
+}
+livePreview($('live'), '/media/apercu.jpg');
 load();
-setInterval(() => { if ($('player').style.display !== 'flex' && !$('q').value) load(); }, 5000);
+setInterval(() => { if (!document.hidden && $('player').style.display !== 'flex') load(); }, 5000);
 </script>
 </body>
 </html>

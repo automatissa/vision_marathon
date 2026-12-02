@@ -54,6 +54,14 @@ les télécharger (fichiers .avi, lisibles avec VLC ou le lecteur Windows),
 chercher un dossard, supprimer. Les fichiers sont dans le dossier « medias »
 à côté de l'application (modifiable dans Réglages).
 
+EN CAS DE PROBLÈME
+------------------
+Réglages > « télécharger le journal de diagnostic » : le fichier journal.txt
+(aussi à côté de l'application) dit ce que faisait l'application et l'endroit
+exact d'un éventuel blocage. Envoyez-le avec la description du problème.
+Une caméra figée ou en erreur est signalée sur la page principale et repart
+toute seule dès qu'elle renvoie des images.
+
 RÉGLAGES
 --------
 Tout se règle dans l'application : bouton « ⚙ Réglages » en haut de la page.
