@@ -74,7 +74,8 @@ def main(exe):
         if sys.platform == 'win32':           # le redémarrage crée un nouveau processus
             subprocess.run(['taskkill', '/F', '/IM', os.path.basename(exe)], capture_output=True)
         else:
-            subprocess.run(['pkill', '-f', os.path.abspath(exe)], capture_output=True)
+            # par nom exact (pas -f : le chemin figure aussi dans la ligne de commande de ce test)
+            subprocess.run(['pkill', '-x', os.path.basename(exe)[:15]], capture_output=True)
         time.sleep(2)
         for name in ('config.ini', 'competition.db', 'competition.db-wal', 'competition.db-shm',
                      'journal.txt', 'journal.old.txt', 'journal.crash.txt'):
