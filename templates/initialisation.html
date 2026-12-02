@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Initialisation · Vision Marathon</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #f4f7fb; color: #172337; margin: 0; }
+    main { max-width: 1050px; margin: 32px auto 110px; padding: 0 18px; }
+    h1 { margin: 14px 0 4px; }
+    .muted { color: #607085; }
+    .panel { background: white; border-radius: 14px; padding: 22px; margin: 18px 0; box-shadow: 0 2px 12px #17233712; }
+    .panel h2 { margin-top: 0; }
+    .step { display: inline-flex; width: 30px; height: 30px; border-radius: 50%; background: #185abc; color: white; align-items: center; justify-content: center; margin-right: 8px; font-weight: 700; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; margin-top: 14px; }
+    .card { border: 2px solid #e2e8f0; border-radius: 12px; padding: 12px; background: #fafbfd; }
+    .card.bib { border-color: #3cc83c; }
+    .card.media { border-color: #ff9600; }
+    .card.both { border-color: #185abc; }
+    .card img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; background: #2d2d2d; display: block; }
+    .card .name { font-weight: 600; margin: 10px 0 8px; overflow-wrap: anywhere; font-size: .92rem; }
+    select { font: inherit; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 8px; width: 100%; }
+    button { border: 0; border-radius: 9px; padding: 11px 16px; background: #185abc; color: white; cursor: pointer; font: inherit; }
+    button.light { background: #e8eef8; color: #172337; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .bar { position: fixed; left: 0; right: 0; bottom: 0; background: white; box-shadow: 0 -2px 12px #17233718; }
+    .bar div { max-width: 1050px; margin: 0 auto; padding: 14px 18px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    #message.error { color: #b42318; }
+    #message.success { color: #087443; }
+    .ok { color: #087443; font-weight: 600; }
+    .ko { color: #b42318; font-weight: 600; }
+    .spinner { display: inline-block; width: 16px; height: 16px; border: 3px solid #cbd5e1; border-top-color: #185abc; border-radius: 50%; animation: spin 1s linear infinite; vertical-align: middle; margin-right: 8px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>🔧 Initialisation</h1>
+  <div class="muted">Avant de commencer, vérifie le lecteur RFID et dis quelle caméra fait quoi. Tu pourras revenir ici à tout moment depuis les Réglages.</div>
+
+  <section class="panel">
+    <h2><span class="step">1</span>Lecteur RFID</h2>
+    <div id="reader">Recherche du lecteur…</div>
+    <p class="muted">Le lecteur est détecté automatiquement quand il est branché en USB. Si ce n'est pas le cas, choisis son port dans les Réglages.</p>
+  </section>
+
+  <section class="panel">
+    <h2><span class="step">2</span>Caméras</h2>
+    <p class="muted">Chaque caméra branchée apparaît avec une photo. Choisis son rôle :</p>
+    <ul class="muted">
+      <li><b style="color:#3cc83c">Lecture des dossards</b> : lit les numéros pour compter les tours (en plus du RFID).</li>
+      <li><b style="color:#ff9600">Vidéos et photos</b> : enregistre une photo et un clip à chaque passage.</li>
+      <li><b style="color:#185abc">Les deux</b> : une seule caméra fait les deux.</li>
+    </ul>
+    <button class="light" type="button" id="rescan" onclick="scan()">Reprendre les photos</button>
+    <div id="scan-status" class="muted" style="margin-top:12px"></div>
+    <div id="cameras" class="grid"></div>
+  </section>
+</main>
+
+<div class="bar"><div>
+  <button id="save" type="button" onclick="save()" disabled>Valider et commencer</button>
+  <button class="light" type="button" onclick="skip()">Passer</button>
+  <span id="message" role="status"></span>
+</div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let found = [], saved = false;
+const ROLES = [['none', 'Pas utilisée'], ['bib', 'Lecture des dossards'], ['media', 'Vidéos et photos'], ['both', 'Les deux']];
+
+function message(text, error = false) { $('message').textContent = text; $('message').className = error ? 'error' : 'success'; }
+
+async function refreshReader() {
+  try {
+    const j = await (await fetch('/api/status')).json();
+    const ok = /^Connecté/.test(j.reader);
+    $('reader').innerHTML = '';
+    const span = document.createElement('span');
+    span.className = ok ? 'ok' : 'ko';
+    span.textContent = (ok ? '✔ ' : '✖ ') + j.reader;
+    $('reader').append(span);
+  } catch (e) {}
+}
+
+async function scan() {
+  $('rescan').disabled = true; $('save').disabled = true;
+  $('scan-status').innerHTML = '<span class="spinner"></span>Recherche des caméras (quelques secondes)…';
+  $('cameras').replaceChildren();
+  try {
+    const r = await fetch('/api/init/scan', {method: 'POST'});
+    const j = await r.json();
+    if (!r.ok) throw Error(j.error || 'Erreur');
+    found = j.cameras;
+    render(j.current);
+    $('scan-status').textContent = found.length
+      ? `${found.length} caméra(s) trouvée(s).`
+      : "Aucune caméra trouvée. Branche une caméra USB puis clique sur « Reprendre les photos ». Tu peux aussi continuer avec le RFID seul.";
+    $('save').disabled = false;
+  } catch (e) { $('scan-status').textContent = ''; message(e.message, true); }
+  $('rescan').disabled = false;
+}
+
+function same(a, b) { return String(a) === String(b); }
+
+function render(current) {
+  $('cameras').replaceChildren();
+  found.forEach((cam, i) => {
+    let role = 'none';
+    const isBib = same(cam.value, current.bib), isMedia = same(cam.value, current.media);
+    if (isBib && (isMedia || current.media === 'dossards')) role = 'both';
+    else if (isBib) role = 'bib';
+    else if (isMedia) role = 'media';
+    const card = document.createElement('div'); card.className = 'card';
+    const img = document.createElement('img'); img.src = cam.snapshot; img.alt = cam.label;
+    const name = document.createElement('div'); name.className = 'name'; name.textContent = cam.label;
+    const sel = document.createElement('select'); sel.id = 'role-' + i;
+    for (const [v, label] of ROLES) { const o = document.createElement('option'); o.value = v; o.textContent = label; sel.append(o); }
+    sel.value = role;
+    sel.onchange = () => { exclusive(i); paint(); };
+    card.append(img, name, sel);
+    $('cameras').append(card);
+  });
+  paint();
+}
+
+// Un seul rôle « dossards » et un seul rôle « vidéos » : choisir un rôle le retire aux autres caméras.
+function exclusive(changed) {
+  const v = $('role-' + changed).value;
+  found.forEach((_, i) => {
+    if (i === changed) return;
+    const other = $('role-' + i);
+    const takesBib = v === 'bib' || v === 'both', takesMedia = v === 'media' || v === 'both';
+    if (takesBib && other.value === 'bib') other.value = 'none';
+    if (takesMedia && other.value === 'media') other.value = 'none';
+    if (other.value === 'both' && (takesBib || takesMedia)) other.value = takesBib && takesMedia ? 'none' : (takesBib ? 'media' : 'bib');
+  });
+}
+
+function paint() {
+  found.forEach((_, i) => { $('role-' + i).parentElement.className = 'card ' + $('role-' + i).value; });
+}
+
+async function save() {
+  let bib = 'aucune', media = 'aucune';
+  found.forEach((cam, i) => {
+    const v = $('role-' + i).value;
+    if (v === 'bib' || v === 'both') bib = cam.value;
+    if (v === 'media') media = cam.value;
+    if (v === 'both') media = 'dossards';
+  });
+  try {
+    const r = await fetch('/api/init/save', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({bib, media})});
+    const j = await r.json();
+    if (!r.ok) throw Error(j.error || 'Erreur');
+    saved = true;
+    message('Enregistré. Les caméras redémarrent…');
+    setTimeout(() => location.href = '/', 800);
+  } catch (e) { message(e.message, true); }
+}
+
+async function skip() {
+  await fetch('/api/init/cancel', {method: 'POST'});
+  saved = true;
+  location.href = '/';
+}
+
+// Page quittée sans valider : les caméras reprennent tout de suite.
+addEventListener('pagehide', () => { if (!saved) navigator.sendBeacon('/api/init/resume'); });
+
+refreshReader();
+setInterval(refreshReader, 1500);
+scan();
+</script>
+</body>
+</html>

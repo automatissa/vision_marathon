@@ -51,7 +51,13 @@ def main(exe):
     try:
         boot = wait()['boot_id']
         check(True, 'démarrage')
-        for page in ['/', '/inscription', '/reglages', '/export/classement.csv', '/export/passages.csv']:
+        first = urllib.request.urlopen(BASE + '/', timeout=5)
+        check(first.geturl().endswith('/initialisation'), 'premier lancement : page d\'initialisation')
+        scan = post('/api/init/scan')            # aucune caméra sur le serveur de test : liste vide
+        check(isinstance(scan['cameras'], list), f'recherche des caméras ({len(scan["cameras"])} trouvée(s))')
+        check(post('/api/init/save', {'bib': 'aucune', 'media': 'aucune'})['ok'], 'initialisation enregistrée')
+        for page in ['/', '/inscription', '/reglages', '/medias', '/initialisation',
+                     '/export/classement.csv', '/export/passages.csv', '/api/medias']:
             check(urllib.request.urlopen(BASE + page, timeout=5).status == 200, f'page {page}')
         settings = get('/api/settings')
         check('cameras' in settings and 'serial_ports' in settings, 'listes caméras / ports')

@@ -39,6 +39,7 @@
   <a href="/">← Retour au chronométrage</a>
   <h1>⚙ Réglages</h1>
   <div class="muted">Les changements s'appliquent dès l'enregistrement, sauf l'accès réseau et le port (redémarrage).</div>
+  <p><a href="/initialisation">🔧 Relancer l'initialisation</a> (voir toutes les caméras en photo et choisir leur rôle) · <a href="/medias">🎬 Vidéos et photos</a></p>
 
   <section class="panel">
     <h2>Lecteur RFID</h2>
@@ -51,7 +52,7 @@
   </section>
 
   <section class="panel">
-    <h2>Caméra</h2>
+    <h2>Caméra des dossards</h2>
     <label class="field" for="camera">Caméra utilisée</label>
     <select id="camera"></select>
     <input id="camera_autre" type="text" placeholder="Ex. 2 ou /dev/video2" hidden>
@@ -84,6 +85,34 @@
     </select>
     <p class="help">Nombre de fois qu'un même numéro doit être lu (en 3 secondes) avant de compter. Évite les erreurs de lecture. Si un numéro à un chiffre près est lu aussi souvent (ex. 2495 et 2485), l'application attend d'autres lectures pour ne pas donner le tour au mauvais participant.</p>
     <p class="help">Sur l'aperçu : <b style="color:#3cc83c">vert</b> = dossard inscrit, <b style="color:#ff9600">orange</b> = numéro lu mais pas inscrit (souvent une erreur de lecture : rapproche ou éclaire le dossard), gris = autre texte. Le nombre à côté est la confiance de la lecture (de 0 à 1).</p>
+  </section>
+
+  <section class="panel">
+    <h2>Caméra vidéo / photos</h2>
+    <label class="field" for="media_camera">Caméra utilisée</label>
+    <select id="media_camera"></select>
+    <input id="media_camera_autre" type="text" placeholder="Ex. 2 ou /dev/video2" hidden>
+    <div id="media-status" class="status muted"></div>
+    <label class="field" for="media_mode">Enregistrement à chaque passage</label>
+    <select id="media_mode">
+      <option value="video">Photo + vidéo</option>
+      <option value="photo">Photo seulement</option>
+      <option value="off">Désactivé</option>
+    </select>
+    <label class="field" for="media_avant">Vidéo avant le passage (secondes)</label>
+    <input id="media_avant" type="number" min="0" max="10" step="0.5">
+    <label class="field" for="media_apres">Vidéo après le passage (secondes)</label>
+    <input id="media_apres" type="number" min="0.5" max="20" step="0.5">
+    <p class="help">La caméra garde en permanence les dernières secondes en mémoire : le clip montre le participant arriver, même si le passage est détecté avec un peu de retard.</p>
+    <label class="field" for="media_fps">Images par seconde des clips</label>
+    <select id="media_fps"><option value="10">10</option><option value="15">15 (recommandé)</option><option value="25">25</option><option value="30">30</option></select>
+    <label class="field" for="media_qualite">Qualité</label>
+    <select id="media_qualite">
+      <option value="standard">Standard 640×480 (environ 3 Mo par clip de 5 s)</option>
+      <option value="hd">HD 1280×720 (environ 3 fois plus lourd, plus de calcul pour le Pi)</option>
+    </select>
+    <label class="field" for="media_dossier">Dossier des vidéos et photos</label>
+    <input id="media_dossier" type="text" style="width:100%" placeholder="Vide = dossier « medias » à côté de l'application">
   </section>
 
   <section class="panel">
@@ -134,13 +163,14 @@ let info = null, zone = null, bootId = null;
 
 function message(text, error = false) { $('message').textContent = text; $('message').className = error ? 'error' : 'success'; }
 
-function fillSelect(select, otherInput, autoLabel, options, value) {
+function fillSelect(select, otherInput, autoLabel, options, value, extra = []) {
   select.replaceChildren();
   const add = (v, label) => { const o = document.createElement('option'); o.value = v; o.textContent = label; select.append(o); };
-  add('auto', autoLabel);
+  if (autoLabel) add('auto', autoLabel);
+  for (const [v, label] of extra) add(v, label);
   for (const o of options) add(o.value, o.label);
   add('__autre', 'Autre…');
-  const known = value === 'auto' || options.some(o => o.value === value);
+  const known = (autoLabel && value === 'auto') || extra.some(e => e[0] === value) || options.some(o => o.value === value);
   select.value = known ? value : '__autre';
   otherInput.value = known ? '' : value;
   otherInput.hidden = known;
@@ -153,7 +183,11 @@ async function load() {
   info = await r.json();
   const s = info.settings;
   fillSelect($('port_serie'), $('port_serie_autre'), 'Automatique (recommandé)', info.serial_ports, s.port_serie);
-  fillSelect($('camera'), $('camera_autre'), 'Automatique (recommandé)', info.cameras, s.camera);
+  fillSelect($('camera'), $('camera_autre'), 'Automatique (recommandé)', info.cameras, s.camera, [['aucune', 'Aucune (RFID seul)']]);
+  fillSelect($('media_camera'), $('media_camera_autre'), null, info.cameras, s.media_camera,
+             [['aucune', 'Aucune'], ['dossards', 'Même caméra que les dossards']]);
+  for (const k of ['media_mode', 'media_avant', 'media_apres', 'media_qualite', 'media_dossier']) $(k).value = s[k];
+  $('media_fps').value = String(s.media_fps);
   $('lectures_confirmation').value = String(s.lectures_confirmation);
   $('mode_lecture').value = s.mode_lecture;
   for (const k of ['tour_minimum', 'absence', 'ignorer_depart', 'port']) $(k).value = s[k];
@@ -178,6 +212,9 @@ async function save() {
     camera: selected($('camera'), $('camera_autre')),
     lectures_confirmation: Number($('lectures_confirmation').value),
     mode_lecture: $('mode_lecture').value,
+    media_camera: selected($('media_camera'), $('media_camera_autre')),
+    media_mode: $('media_mode').value, media_avant: $('media_avant').value, media_apres: $('media_apres').value,
+    media_fps: Number($('media_fps').value), media_qualite: $('media_qualite').value, media_dossier: $('media_dossier').value,
     zone,
     tour_minimum: $('tour_minimum').value, absence: $('absence').value,
     ignorer_depart: $('ignorer_depart').value, port: $('port').value,
@@ -237,6 +274,7 @@ async function refreshStatus() {
     bootId = bootId || j.boot_id;
     $('reader-status').textContent = 'État : ' + j.reader;
     $('camera-status').textContent = 'État : ' + j.camera;
+    if (j.media) $('media-status').textContent = 'État : ' + j.media.status + (j.media.error ? ' · ⚠ ' + j.media.error : '');
     $('ocr-rate').textContent = j.camera_rate ? j.camera_rate.toLocaleString('fr-FR') + ' images analysées par seconde' : 'caméra inactive';
     if (info && !info.frame_size && /^Connectée/.test(j.camera)) load();   // taille de l'image connue
   } catch (e) { /* redémarrage en cours */ }

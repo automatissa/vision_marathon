@@ -36,11 +36,13 @@
   <h1>🏁 Chronométrage RFID + Caméra</h1>
   <div class="muted">Départ collectif · Lecteur R200 · Lecture des dossards · Comptage des tours</div>
   <a class="nav-link" href="/inscription">👤 Gérer les inscriptions</a>
+  <a class="nav-link" href="/medias">🎬 Vidéos et photos</a>
   <a class="nav-link" href="/reglages">⚙ Réglages</a>
 
   <section class="panel">
     <div id="reader" class="muted">Connexion au lecteur…</div>
     <div id="camera" class="muted">Connexion à la caméra…</div>
+    <div id="media" class="muted"></div>
     <div id="clock" class="clock">00:00.00</div>
     <div id="state">Course arrêtée</div>
     <button id="start" onclick="action('start')">▶ Démarrer une nouvelle course</button>
@@ -63,7 +65,7 @@
   </section>
 
   <section class="panel">
-    <h2>Caméra</h2>
+    <h2>Caméra des dossards</h2>
     <button id="preview-toggle" onclick="togglePreview()">Masquer l'aperçu</button>
     <div id="preview-wrap" class="preview">
       <img id="preview" alt="Aperçu de la caméra">
@@ -106,7 +108,9 @@ async function refresh() {
     last = j;
     updated = performance.now();
     $('reader').textContent = 'Lecteur : ' + j.reader;
-    $('camera').textContent = 'Caméra : ' + (j.camera || 'inconnue') +
+    if (j.media) $('media').textContent = 'Caméra vidéo : ' + j.media.status +
+      (j.media.recording ? ` · ● ${j.media.recording} enregistrement(s) en cours` : '') + (j.media.error ? ' · ⚠ ' + j.media.error : '');
+    $('camera').textContent = 'Caméra des dossards : ' + (j.camera || 'inconnue') +
       (j.camera_rate ? ` · ${j.camera_rate.toLocaleString('fr-FR')} images analysées/s` : '');
     $('state').textContent = j.running ? 'Course en cours' : 'Course arrêtée';
     $('start').disabled = j.running;

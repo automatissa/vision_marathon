@@ -38,6 +38,22 @@ Raspberry Pi : il faut Raspberry Pi OS 64 bits (Pi 4 ou Pi 5).
 Pour arrêter : Ctrl+C dans le terminal.
 
 
+PREMIER LANCEMENT : INITIALISATION
+----------------------------------
+La page « Initialisation » s'ouvre toute seule. Elle montre le lecteur RFID
+et une photo de chaque caméra branchée. Choisis le rôle de chaque caméra :
+- Lecture des dossards : lit les numéros pour compter les tours
+- Vidéos et photos     : photo + petit film à chaque passage
+- Les deux             : une seule caméra fait tout
+Puis « Valider et commencer ». Pour la refaire : Réglages > Relancer l'initialisation.
+
+VIDÉOS ET PHOTOS
+----------------
+Bouton « Vidéos et photos » sur la page principale : regarder les clips,
+les télécharger (fichiers .avi, lisibles avec VLC ou le lecteur Windows),
+chercher un dossard, supprimer. Les fichiers sont dans le dossier « medias »
+à côté de l'application (modifiable dans Réglages).
+
 RÉGLAGES
 --------
 Tout se règle dans l'application : bouton « ⚙ Réglages » en haut de la page.
@@ -56,6 +72,6 @@ Boutons « Exporter le classement » et « Exporter tous les passages » sur la
 page principale : fichiers qui s'ouvrent dans Excel ou LibreOffice.
 Pensez à exporter avant de démarrer une nouvelle course (elle efface les passages).
 
-Les données (participants, passages) sont dans competition.db et les réglages
-dans config.ini, à côté de l'application. Pour mettre à jour l'application,
-copiez ces deux fichiers dans le nouveau dossier.
+Les données (participants, passages) sont dans competition.db, les réglages
+dans config.ini et les vidéos dans le dossier medias, à côté de l'application.
+Pour mettre à jour l'application, copiez-les dans le nouveau dossier.

@@ -7,12 +7,17 @@ import sys
 import webbrowser
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 
+import cv2
+import numpy as np
 import serial
 from serial.tools import list_ports
 from flask import Flask, Response, jsonify, render_template, render_template_string, request
 
+import cameras
 import config
+import media
 import vision
 from vision import normalize_bib
 
@@ -80,6 +85,10 @@ def connect_db():
     db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_participants_bib ON participants(bib)')
     if 'source' not in {r[1] for r in db.execute('PRAGMA table_info(passages)')}:
         db.execute("ALTER TABLE passages ADD COLUMN source TEXT NOT NULL DEFAULT 'rfid'")
+    db.execute('''CREATE TABLE IF NOT EXISTS medias (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, epc TEXT, name TEXT, bib TEXT, lap INTEGER,
+        passage_id INTEGER, kind TEXT NOT NULL, photo TEXT, video TEXT,
+        duration REAL, created TEXT NOT NULL)''')
     db.commit()
     _schema_ready = True
     return db
@@ -242,6 +251,7 @@ def record_detection(epc, source, now):
         state['laps'][epc] = lap
         state['last_lap'][epc] = now
         state['last_passage'][epc] = {'id': cur.lastrowid, 'source': source}
+        media.trigger(now, epc=epc, lap=lap, passage_id=cur.lastrowid)   # photo / clip du passage
         state['armed'][key] = False
         print(f'TOUR {lap}: {epc} ({source}) - {lap_seconds:.2f} s', flush=True)
 
@@ -626,7 +636,265 @@ def scan_confirm():
 
 @app.get('/')
 def home():
+    # Premier lancement : d'abord dire quelle caméra fait quoi.
+    if not config.get_bool('general', 'initialise') and request.args.get('passer') is None:
+        from flask import redirect
+        return redirect('/initialisation')
     return render_template('index.html')
+
+
+# ---------------------------------------------------------------- Vidéos / photos
+
+def resolve_epc(epc):
+    """epc -> (nom, dossard), pour nommer les vidéos."""
+    db = connect_db()
+    try:
+        row = db.execute('SELECT name, bib FROM participants WHERE epc=?', (epc,)).fetchone()
+    finally:
+        db.close()
+    return (row[0], row[1]) if row else (None, None)
+
+
+def save_media(item):
+    """Appelé par media.py quand une photo / vidéo est écrite sur le disque."""
+    db = connect_db()
+    try:
+        db.execute('INSERT INTO medias (epc, name, bib, lap, passage_id, kind, photo, video, duration, created) '
+                   'VALUES (?,?,?,?,?,?,?,?,?,?)',
+                   (item['epc'], item['name'], item['bib'], item['lap'], item['passage_id'],
+                    item['kind'], item['photo'], item['video'], item['duration'], item['created']))
+        db.commit()
+    finally:
+        db.close()
+
+
+def media_row(media_id):
+    db = connect_db()
+    try:
+        return db.execute('SELECT id, photo, video FROM medias WHERE id=?', (media_id,)).fetchone()
+    finally:
+        db.close()
+
+
+@app.get('/medias')
+def medias_page():
+    return render_template('medias.html')
+
+
+@app.get('/api/medias')
+def list_medias():
+    query = (request.args.get('q') or '').strip()
+    db = connect_db()
+    try:
+        sql = 'SELECT id, epc, name, bib, lap, kind, photo, video, duration, created FROM medias'
+        args = ()
+        if query:
+            sql += ' WHERE bib = ? OR name LIKE ? OR epc = ?'
+            args = (normalize_bib(query) or query, f'%{query}%', query.upper())
+        rows = db.execute(sql + ' ORDER BY id DESC LIMIT 300', args).fetchall()
+    finally:
+        db.close()
+    used, files = media.disk_usage()
+    items = [{'id': r[0], 'epc': r[1], 'name': r[2], 'bib': r[3], 'lap': r[4], 'kind': r[5],
+              'has_photo': bool(r[6]) and os.path.exists(r[6]),
+              'has_video': bool(r[7]) and os.path.exists(r[7]),
+              'duration': r[8], 'created': r[9]} for r in rows]
+    return jsonify(items=items, status=media.status(), disk_bytes=used, files=files,
+                   folder=str(media.folder()))
+
+
+@app.get('/medias/<int:media_id>/photo.jpg')
+def media_photo(media_id):
+    row = media_row(media_id)
+    if not row or not row[1] or not os.path.exists(row[1]):
+        return jsonify(error='Photo introuvable.'), 404
+    from flask import send_file
+    return send_file(row[1], mimetype='image/jpeg')
+
+
+@app.get('/medias/<int:media_id>/video.avi')
+def media_video(media_id):
+    row = media_row(media_id)
+    if not row or not row[2] or not os.path.exists(row[2]):
+        return jsonify(error='Vidéo introuvable.'), 404
+    from flask import send_file
+    return send_file(row[2], mimetype='video/x-msvideo', as_attachment=True,
+                     download_name=os.path.basename(row[2]))
+
+
+@app.get('/medias/<int:media_id>/lecture.mjpg')
+def media_play(media_id):
+    """Lecture de la vidéo dans la page (les navigateurs ne lisent pas l'AVI)."""
+    row = media_row(media_id)
+    if not row or not row[2] or not os.path.exists(row[2]):
+        return jsonify(error='Vidéo introuvable.'), 404
+
+    def frames():
+        for jpg, rate in media.play_frames(row[2]):
+            yield b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + jpg + b'\r\n'
+            time.sleep(1 / max(rate, 1))
+    return Response(frames(), mimetype='multipart/x-mixed-replace; boundary=frame',
+                    headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/medias/<int:media_id>/delete')
+def delete_media(media_id):
+    row = media_row(media_id)
+    if not row:
+        return jsonify(error='Introuvable.'), 404
+    for path in row[1:]:
+        if path and os.path.exists(path):
+            os.remove(path)
+    db = connect_db()
+    try:
+        db.execute('DELETE FROM medias WHERE id=?', (media_id,))
+        db.commit()
+    finally:
+        db.close()
+    return jsonify(ok=True)
+
+
+@app.post('/api/medias/delete-all')
+def delete_all_medias():
+    db = connect_db()
+    try:
+        rows = db.execute('SELECT photo, video FROM medias').fetchall()
+        for row in rows:
+            for path in row:
+                if path and os.path.exists(path):
+                    os.remove(path)
+        db.execute('DELETE FROM medias')
+        db.commit()
+    finally:
+        db.close()
+    return jsonify(ok=True, deleted=len(rows))
+
+
+@app.post('/api/medias/trigger')
+def manual_media():
+    """Bouton « Enregistrer maintenant » : photo / clip sans passage."""
+    if not media.enabled():
+        return jsonify(error="Aucune caméra vidéo active : choisis-la dans l'initialisation."), 409
+    if not media.trigger(time.monotonic(), kind='manuel'):
+        return jsonify(error='Enregistrement impossible pour le moment.'), 409
+    return jsonify(ok=True, seconds=media.after_seconds() if media.mode() == 'video' else 0.5)
+
+
+@app.get('/media/apercu.mjpg')
+def media_preview():
+    """Aperçu en direct de la caméra vidéo."""
+    def frames():
+        while True:
+            src = media._source_camera()
+            frame = src.frame if src is not None else None
+            if frame is None:
+                img = np.full((360, 640, 3), 45, np.uint8)
+                cv2.putText(img, 'Aucune image', (200, 190), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (200, 200, 200), 2)
+            else:
+                img = cv2.resize(frame, (640, int(frame.shape[0] * 640 / frame.shape[1])))
+            ok, buf = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            yield b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + buf.tobytes() + b'\r\n'
+            time.sleep(0.2)
+    return Response(frames(), mimetype='multipart/x-mixed-replace; boundary=frame',
+                    headers={'Cache-Control': 'no-store'})
+
+
+# ---------------------------------------------------------------- Initialisation des caméras
+
+_init = {'snapshots': {}, 'since': None}
+
+
+@app.get('/initialisation')
+def init_page():
+    return render_template('initialisation.html')
+
+
+def _resume_cameras():
+    _init['since'] = None
+    cameras.paused.clear()
+    vision.reconnect.set()
+    media.reconnect.set()
+
+
+def _init_watchdog():
+    """Si la page d'initialisation est fermée sans valider, les caméras
+    reprennent toutes seules au bout de 5 minutes."""
+    while True:
+        time.sleep(10)
+        since = _init['since']
+        if since is not None and time.monotonic() - since > 300:
+            _resume_cameras()
+
+
+@app.post('/api/init/scan')
+def init_scan():
+    """Libère les caméras, puis prend une photo de chaque caméra branchée."""
+    with lock:
+        if state['running']:
+            return jsonify(error="Arrête la course avant l'initialisation."), 409
+    _init['since'] = time.monotonic()
+    cameras.paused.set()
+    end = time.monotonic() + 5
+    while time.monotonic() < end and not all(
+            c is None or c.is_released() for c in (vision._camera, media._camera)):
+        time.sleep(0.1)
+    found = []
+    _init['snapshots'] = {}
+    for i, cam in enumerate(cameras.candidates()):
+        jpg = cameras.snapshot(cam['value'])
+        if jpg is None:
+            continue
+        key = str(i)
+        _init['snapshots'][key] = jpg
+        found.append({**cam, 'snapshot': f'/api/init/snapshot/{key}.jpg?t={time.time()}'})
+    bib = config.get('camera', 'camera') or 'auto'
+    if bib == 'auto':
+        dev = vision.find_camera()
+        bib = next((c['value'] for c in found if c['value'] == str(dev) or
+                    (not str(c['value']).isdigit() and os.path.realpath(c['value']) == dev)), 'auto')
+    return jsonify(cameras=found, current={'bib': bib, 'media': media.role()},
+                   reader=state['reader'])
+
+
+@app.get('/api/init/snapshot/<key>.jpg')
+def init_snapshot(key):
+    jpg = _init['snapshots'].get(key)
+    if jpg is None:
+        return jsonify(error='Image introuvable.'), 404
+    return Response(jpg, mimetype='image/jpeg', headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/init/save')
+def init_save():
+    """Enregistre le rôle de chaque caméra et relance les caméras."""
+    data = request.get_json(silent=True) or {}
+    bib = str(data.get('bib') or 'aucune').strip()
+    vid = str(data.get('media') or 'aucune').strip()
+    for value in (bib, vid):
+        if not (value in ('aucune', 'auto', 'dossards') or value.isdigit() or value.startswith('/dev/')):
+            return jsonify(error=f'Caméra invalide : {value}'), 400
+    if vid == bib and bib not in ('aucune', 'auto'):
+        vid = 'dossards'                     # même caméra pour les deux rôles
+    if vid == 'dossards' and bib == 'aucune':
+        return jsonify(error='« Même caméra que les dossards » demande une caméra de dossards.'), 400
+    config.save({('camera', 'camera'): bib, ('media', 'camera'): vid,
+                 ('general', 'initialise'): 'oui'})
+    _resume_cameras()
+    return jsonify(ok=True)
+
+
+@app.post('/api/init/resume')
+def init_resume():
+    """Page d'initialisation quittée sans valider : les caméras reprennent."""
+    _resume_cameras()
+    return jsonify(ok=True)
+
+
+@app.post('/api/init/cancel')
+def init_cancel():
+    config.save({('general', 'initialise'): 'oui'})
+    _resume_cameras()
+    return jsonify(ok=True)
 
 
 @app.get('/camera.mjpg')
@@ -677,7 +945,7 @@ def status():
         return jsonify(running=state['running'], elapsed=elapsed, reader=state['reader'],
                        camera=state['camera'], camera_recent=list(state['camera_recent']),
                        participants=rows, unknown=list(state['unknown'].keys())[-10:],
-                       camera_rate=vision.ocr_rate(), boot_id=BOOT_ID)
+                       camera_rate=vision.ocr_rate(), media=media.status(), boot_id=BOOT_ID)
 
 
 def fmt_time(seconds):
@@ -752,6 +1020,13 @@ def current_settings():
         'tour_minimum': min_lap_seconds(),
         'absence': absence_seconds(),
         'ignorer_depart': ignore_start_seconds(),
+        'media_camera': media.role(),
+        'media_mode': media.mode(),
+        'media_avant': media.before_seconds(),
+        'media_apres': media.after_seconds(),
+        'media_fps': media.fps(),
+        'media_qualite': config.get('media', 'qualite') if config.get('media', 'qualite') in cameras.QUALITIES else 'standard',
+        'media_dossier': config.get('media', 'dossier'),
     }
 
 
@@ -814,8 +1089,36 @@ def save_settings():
         ignore = _number(data, 'ignorer_depart', 0, 3600, 'Départ ignoré')
         serial_port = str(data.get('port_serie') or 'auto').strip()[:100] or 'auto'
         camera = str(data.get('camera') or 'auto').strip()[:200] or 'auto'
-        if not (camera == 'auto' or camera.isdigit() or camera.startswith('/dev/')):
+        if not (camera in ('auto', 'aucune') or camera.isdigit() or camera.startswith('/dev/')):
             raise ValueError('Caméra : « auto », un numéro ou un chemin /dev/...')
+        media_updates = {}
+        if 'media_camera' in data:          # réglages de la caméra vidéo / photos
+            vid = str(data.get('media_camera') or 'aucune').strip()[:200] or 'aucune'
+            if not (vid in ('aucune', 'dossards') or vid.isdigit() or vid.startswith('/dev/')):
+                raise ValueError('Caméra vidéo : « aucune », « dossards », un numéro ou un chemin /dev/...')
+            if vid == camera and camera not in ('auto', 'aucune'):
+                vid = 'dossards'            # même caméra pour les deux rôles
+            if vid == 'dossards' and camera == 'aucune':
+                raise ValueError('« Même caméra que les dossards » demande une caméra de dossards.')
+            vmode = str(data.get('media_mode') or 'video')
+            if vmode not in media.MODES:
+                raise ValueError('Mode vidéo : video, photo ou off.')
+            quality = str(data.get('media_qualite') or 'standard')
+            if quality not in cameras.QUALITIES:
+                raise ValueError('Qualité vidéo : standard ou hd.')
+            folder = str(data.get('media_dossier') or '').strip()[:300]
+            if folder:
+                try:
+                    Path(folder).mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    raise ValueError(f'Dossier des vidéos inaccessible : {exc}')
+            media_updates = {
+                ('media', 'camera'): vid, ('media', 'mode'): vmode,
+                ('media', 'avant'): _fmt_number(_number(data, 'media_avant', 0, 10, 'Secondes avant le passage')),
+                ('media', 'apres'): _fmt_number(_number(data, 'media_apres', 0.5, 20, 'Secondes après le passage')),
+                ('media', 'fps'): str(int(_number(data, 'media_fps', 5, 30, 'Images par seconde des clips'))),
+                ('media', 'qualite'): quality, ('media', 'dossier'): folder,
+            }
         mode = str(data.get('mode_lecture') or 'rapide')
         if mode not in vision.READ_MODES:
             raise ValueError('Mode de lecture : rapide ou precis.')
@@ -831,7 +1134,9 @@ def save_settings():
 
     old_serial = config.get('rfid', 'port_serie')
     old_camera = config.get('camera', 'camera')
+    old_media = (config.get('media', 'camera'), config.get('media', 'qualite'))
     config.save({
+        **media_updates,
         ('serveur', 'hote'): '0.0.0.0' if data.get('acces_reseau') else '127.0.0.1',
         ('serveur', 'port'): str(port),
         ('serveur', 'ouvrir_navigateur'): 'oui' if data.get('ouvrir_navigateur') else 'non',
@@ -848,6 +1153,8 @@ def save_settings():
         reader_reconnect.set()          # le lecteur se rouvre sur le nouveau port
     if camera != old_camera:
         vision.reconnect.set()          # la caméra se rouvre
+    if (config.get('media', 'camera'), config.get('media', 'qualite')) != old_media:
+        media.reconnect.set()           # la caméra vidéo se rouvre
     return jsonify(ok=True, settings=current_settings(), restart_needed=restart_needed())
 
 
@@ -862,7 +1169,7 @@ def restart():
 
 
 def restart_process():
-    vision.shutdown()                       # libère la caméra pour le nouveau processus
+    cameras.shutdown([vision._camera, media._camera])   # libère les caméras pour le nouveau processus
     os.environ['VM_RESTARTED'] = '1'        # pas de nouvel onglet de navigateur
     os.environ['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
     args = [sys.executable] + (sys.argv[1:] if config.FROZEN else sys.argv)
@@ -1026,6 +1333,8 @@ def main():
     connect_db().close()
     threading.Thread(target=reader_worker, daemon=True).start()
     vision.start(on_bib=process_bib, on_status=set_camera_status, is_registered=is_registered)
+    media.start(on_saved=save_media, resolve=resolve_epc)
+    threading.Thread(target=_init_watchdog, daemon=True).start()
 
     print(f'Vision Marathon {config.VERSION}')
     print(f'Données et réglages : {config.DATA_DIR}')
@@ -1059,6 +1368,7 @@ def selftest():
     with app.test_client() as client:
         ok &= client.get('/inscription').status_code == 200
     ok &= vision.selftest()
+    ok &= media.selftest()
     print('AUTOTEST', 'RÉUSSI' if ok else 'ÉCHOUÉ', flush=True)
     return ok
 

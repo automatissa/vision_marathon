@@ -18,12 +18,8 @@ import time
 import cv2
 import numpy as np
 
+import cameras
 import config
-
-try:   # pas d'avertissements OpenCV répétés quand la caméra est débranchée
-    cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
-except AttributeError:
-    pass
 
 # Caméra, zone analysée et nombre de lectures se règlent dans l'application
 # (page Réglages) : ils sont relus à chaque utilisation, voir config.py.
@@ -41,7 +37,7 @@ _camera = None            # caméra active, pour l'aperçu
 _overlay = {'time': 0.0, 'items': []}   # dernières détections OCR à dessiner
 _overlay_lock = threading.Lock()
 reconnect = threading.Event()   # demander à la caméra de se rouvrir (changement de réglage)
-stop = threading.Event()        # arrêter la caméra (redémarrage de l'appli)
+stop = cameras.stop             # arrêt de l'application (redémarrage)
 
 _DIGITS = re.compile(rf'\d{{{BIB_MIN_DIGITS},{BIB_MAX_DIGITS}}}')
 
@@ -100,54 +96,39 @@ def roi():
     return config.get_roi()
 
 
+def media_value():
+    """Caméra choisie pour les vidéos / photos (pour ne pas la prendre ici)."""
+    value = config.get('media', 'camera')
+    return None if value.lower() in ('', 'aucune', 'dossards') else value
+
+
 def find_camera():
-    """Sur le Pi 5, /dev/video0 n'est pas forcément la caméra USB (le Pi crée
+    """Caméra des dossards. None = pas de caméra des dossards (rôle « aucune »).
+    Sur le Pi 5, /dev/video0 n'est pas forcément la caméra USB (le Pi crée
     ses propres périphériques vidéo). On cherche donc la caméra USB par son nom."""
-    chosen = config.get_camera()
-    if chosen is not None:
-        return os.path.realpath(chosen) if isinstance(chosen, str) else chosen
+    value = config.get('camera', 'camera') or 'auto'
+    if value.lower() == 'aucune':
+        return None
+    if value.lower() != 'auto':
+        return cameras.resolve(value)
+    media = media_value()
+    media_dev = cameras.resolve(media) if media else None
     if sys.platform.startswith('linux'):
-        usb = sorted(glob.glob('/dev/v4l/by-id/usb-*-video-index0'))
-        if usb:
-            return os.path.realpath(usb[0])
-    return 0
+        for path in cameras.usb_cameras_linux():
+            if os.path.realpath(path) != media_dev:
+                return os.path.realpath(path)
+    return 1 if media_dev == 0 else 0
 
 
 def list_cameras():
     """Caméras proposées dans la page Réglages : [{'value', 'label'}]."""
-    cameras = []
-    if sys.platform.startswith('linux'):
-        # Chemins /dev/v4l/by-id : ne changent pas quand on rebranche la caméra.
-        for path in sorted(glob.glob('/dev/v4l/by-id/usb-*-video-index0')):
-            dev = os.path.realpath(path)
-            name_file = f'/sys/class/video4linux/{os.path.basename(dev)}/name'
-            try:
-                name = open(name_file, encoding='utf-8').read().strip()
-            except OSError:
-                name = os.path.basename(path)
-            cameras.append({'value': path, 'label': f'{name} ({dev})'})
-    else:
-        # Windows : OpenCV ne donne pas le nom des caméras, seulement leur numéro.
-        cameras = [{'value': str(i), 'label': f'Caméra {i}' + (
-            ' (souvent la webcam intégrée d\'un PC portable)' if i == 0 else '')}
-            for i in range(4)]
-    return cameras
+    return cameras.candidates()
 
 
 def frame_size():
     """(largeur, hauteur) de l'image caméra actuelle, ou None."""
     frame = _camera.frame if _camera is not None else None
     return (frame.shape[1], frame.shape[0]) if frame is not None else None
-
-
-def camera_backend():
-    """Pilote vidéo adapté au système : V4L2 sous Linux, DirectShow sous
-    Windows (s'ouvre vite et accepte le format MJPG des caméras USB)."""
-    if sys.platform.startswith('linux'):
-        return cv2.CAP_V4L2
-    if sys.platform == 'win32':
-        return cv2.CAP_DSHOW
-    return cv2.CAP_ANY
 
 
 def normalize_bib(value):
@@ -216,63 +197,6 @@ class BibConfirmer:
                 if recent and (count < self.reads + 1 or count <= recent):
                     return True
         return False
-
-
-class Camera:
-    """Lit la caméra en continu et garde seulement l'image la plus récente,
-    pour que l'OCR travaille toujours sur ce qui se passe maintenant."""
-
-    def __init__(self, on_status):
-        self._report = on_status
-        self.status = 'Initialisation'
-        self.cond = threading.Condition()
-        self.frame = None
-        self.frame_time = 0.0
-
-    def on_status(self, text):
-        self.status = text
-        self._report(text)
-
-    def run(self):
-        while not stop.is_set():
-            reconnect.clear()
-            device = find_camera()
-            cap = cv2.VideoCapture(device, camera_backend())
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            if not cap.isOpened():
-                cap.release()
-                self.on_status(f'Déconnectée : caméra {device} introuvable')
-                reconnect.wait(2)          # réessaie dans 2 s, ou tout de suite si le réglage change
-                continue
-            self.on_status(f'Connectée ({device})')
-            while True:
-                if reconnect.is_set() or stop.is_set():   # autre caméra choisie / arrêt
-                    with self.cond:
-                        self.frame = None
-                    break
-                ok, frame = cap.read()
-                now = time.monotonic()
-                if not ok:
-                    self.on_status('Déconnectée : plus d’image')
-                    with self.cond:
-                        self.frame = None    # l'aperçu affiche « Aucune image »
-                    break
-                with self.cond:
-                    self.frame, self.frame_time = frame, now
-                    self.cond.notify()
-            cap.release()
-            if not reconnect.is_set():
-                reconnect.wait(2)
-        self.on_status('Arrêtée')
-
-    def next_frame(self, after):
-        """Attend une image plus récente que `after`."""
-        with self.cond:
-            self.cond.wait_for(lambda: self.frame_time > after, timeout=1.0)
-            return self.frame, self.frame_time
 
 
 def clamped_roi(frame):
@@ -416,28 +340,20 @@ def selftest():
 
 
 def start(on_bib, on_status=lambda s: None, is_registered=None):
-    """Lance la caméra et l'OCR en arrière-plan.
+    """Lance la caméra des dossards et l'OCR en arrière-plan. Retourne la caméra.
 
     on_bib(dossard: str, instant: float)  instant = time.monotonic() de l'image
     on_status(texte: str)                 état de la caméra pour l'interface
     is_registered(dossard) -> bool        pour colorer l'aperçu (inscrit ou non)
     """
-    global _camera, _camera_thread, _is_registered
+    global _camera, _is_registered
     if is_registered is not None:
         _is_registered = is_registered
-    camera = _camera = Camera(on_status)
-    _camera_thread = threading.Thread(target=camera.run, daemon=True, name='camera')
-    _camera_thread.start()
+    camera = _camera = cameras.Camera(
+        'dossards', find_camera, on_status, lambda: (FRAME_WIDTH, FRAME_HEIGHT),
+        idle_status='Non utilisée (aucune caméra de dossards choisie)')
+    camera.reconnect = reconnect
+    camera.start()
     threading.Thread(target=ocr_worker, args=(camera, on_bib, on_status),
                      daemon=True, name='ocr').start()
-
-
-_camera_thread = None
-
-
-def shutdown(timeout=3.0):
-    """Libère la caméra (avant un redémarrage de l'application)."""
-    stop.set()
-    reconnect.set()
-    if _camera_thread is not None:
-        _camera_thread.join(timeout)
+    return camera

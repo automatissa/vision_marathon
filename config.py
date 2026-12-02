@@ -35,6 +35,14 @@ DEFAULTS = {
     ('course', 'tour_minimum'): '10',
     ('course', 'absence'): '2',
     ('course', 'ignorer_depart'): '0',
+    ('media', 'camera'): 'aucune',
+    ('media', 'mode'): 'video',
+    ('media', 'avant'): '2',
+    ('media', 'apres'): '3',
+    ('media', 'fps'): '15',
+    ('media', 'qualite'): 'standard',
+    ('media', 'dossier'): '',
+    ('general', 'initialise'): 'non',
 }
 
 TEMPLATE = """\
@@ -69,6 +77,26 @@ tour_minimum = {course.tour_minimum}
 absence = {course.absence}
 ; Ignorer les détections pendant les N premières secondes (départ sur la ligne)
 ignorer_depart = {course.ignorer_depart}
+
+[media]
+; Caméra vidéo / photos : aucune, dossards (même caméra que les dossards),
+; ou 0, 1, 2... / /dev/v4l/by-id/... Se choisit dans la page Initialisation.
+camera = {media.camera}
+; video (photo + clip), photo (photo seule) ou off
+mode = {media.mode}
+; Secondes de vidéo avant et après le passage
+avant = {media.avant}
+apres = {media.apres}
+; Images par seconde des clips
+fps = {media.fps}
+; standard (640x480) ou hd (1280x720)
+qualite = {media.qualite}
+; Dossier des vidéos et photos. Vide = dossier « medias » à côté de l'application.
+dossier = {media.dossier}
+
+[general]
+; oui quand l'initialisation des caméras a été faite
+initialise = {general.initialise}
 """
 
 _lock = threading.Lock()

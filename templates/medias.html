@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vidéos et photos · Vision Marathon</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #f4f7fb; color: #172337; margin: 0; }
+    main { max-width: 1100px; margin: 32px auto; padding: 0 18px; }
+    a { color: #185abc; }
+    h1 { margin: 14px 0 4px; }
+    .muted { color: #607085; }
+    .panel { background: white; border-radius: 14px; padding: 22px; margin: 18px 0; box-shadow: 0 2px 12px #17233712; }
+    .panel h2 { margin-top: 0; }
+    button, .btn { border: 0; border-radius: 9px; padding: 9px 14px; background: #185abc; color: white; cursor: pointer; font: inherit; text-decoration: none; display: inline-block; }
+    button.light, .btn.light { background: #e8eef8; color: #172337; }
+    button.danger { background: #b42318; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    input[type=search] { font: inherit; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 8px; width: 280px; max-width: 100%; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .preview img { width: 480px; max-width: 100%; border-radius: 10px; background: #2d2d2d; aspect-ratio: 4 / 3; object-fit: contain; display: block; margin: 12px 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; margin-top: 14px; }
+    .item { border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background: #fafbfd; }
+    .item img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: block; background: #2d2d2d; cursor: pointer; }
+    .item .info { padding: 10px 12px; }
+    .item .title { font-weight: 650; }
+    .item .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .item .actions .btn, .item .actions button { padding: 6px 10px; font-size: .88rem; }
+    #player { position: fixed; inset: 0; background: #000c; display: none; align-items: center; justify-content: center; flex-direction: column; z-index: 10; }
+    #player img { max-width: 92vw; max-height: 78vh; border-radius: 10px; background: #000; }
+    #player .row { margin-top: 14px; }
+    #message.error { color: #b42318; }
+    #message.success { color: #087443; }
+  </style>
+</head>
+<body>
+<main>
+  <a href="/">← Retour au chronométrage</a> · <a href="/reglages">⚙ Réglages</a> · <a href="/initialisation">🔧 Initialisation</a>
+  <h1>🎬 Vidéos et photos</h1>
+  <div class="muted">À chaque passage compté, la caméra vidéo enregistre une photo et un clip (avant et après la ligne).</div>
+
+  <section class="panel">
+    <h2>Caméra vidéo</h2>
+    <div id="status" class="muted">…</div>
+    <div class="preview"><img id="live" alt="Aperçu de la caméra vidéo"></div>
+    <div class="row">
+      <button id="manual" type="button" onclick="manual()">● Enregistrer maintenant</button>
+      <span id="message" role="status"></span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Enregistrements</h2>
+    <div class="row">
+      <input id="q" type="search" placeholder="Rechercher un dossard ou un nom" oninput="debounce()">
+      <button class="light" type="button" onclick="load()">Actualiser</button>
+      <button class="danger" type="button" onclick="deleteAll()">Tout supprimer</button>
+    </div>
+    <p id="usage" class="muted"></p>
+    <div id="list" class="grid"></div>
+  </section>
+</main>
+
+<div id="player" onclick="if (event.target === this) closePlayer()">
+  <img id="player-img" alt="Lecture">
+  <div class="row">
+    <button type="button" onclick="replay()">↻ Rejouer</button>
+    <a id="player-dl" class="btn light" href="#">⬇ Télécharger la vidéo</a>
+    <button class="light" type="button" onclick="closePlayer()">Fermer</button>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let current = null, timer = null;
+function message(text, error = false) { $('message').textContent = text; $('message').className = error ? 'error' : 'success'; }
+const size = b => b > 1e9 ? (b / 1e9).toFixed(1) + ' Go' : (b / 1e6).toFixed(0) + ' Mo';
+const KIND = {passage: 'Passage', manuel: 'Manuel'};
+
+async function load() {
+  const j = await (await fetch('/api/medias?q=' + encodeURIComponent($('q').value))).json();
+  $('status').textContent = 'État : ' + j.status.status +
+    (j.status.recording ? ` · ${j.status.recording} enregistrement(s) en cours` : '') +
+    (j.status.error ? ' · ⚠ ' + j.status.error : '');
+  $('manual').disabled = !j.status.enabled;
+  $('usage').textContent = `${j.items.length} affiché(s) · ${j.files} fichier(s), ${size(j.disk_bytes)} · dossier : ${j.folder}`;
+  const list = $('list');
+  list.replaceChildren();
+  if (!j.items.length) { list.textContent = 'Aucun enregistrement.'; return; }
+  for (const m of j.items) {
+    const card = document.createElement('div'); card.className = 'item';
+    const img = document.createElement('img'); img.loading = 'lazy';
+    img.src = m.has_photo ? `/medias/${m.id}/photo.jpg` : '';
+    img.alt = 'Photo';
+    if (m.has_video) img.onclick = () => play(m.id);
+    const info = document.createElement('div'); info.className = 'info';
+    const title = document.createElement('div'); title.className = 'title';
+    title.textContent = m.name ? `${m.bib ? '#' + m.bib + ' · ' : ''}${m.name}` : (KIND[m.kind] || m.kind);
+    const meta = document.createElement('div'); meta.className = 'muted';
+    meta.textContent = `${m.created.replace('T', ' ')}${m.lap ? ' · tour ' + m.lap : ''}${m.has_video ? ' · ' + m.duration.toFixed(1) + ' s' : ' · photo'}`;
+    const actions = document.createElement('div'); actions.className = 'actions';
+    if (m.has_video) {
+      const p = document.createElement('button'); p.textContent = '▶ Lire'; p.onclick = () => play(m.id); actions.append(p);
+      const v = document.createElement('a'); v.className = 'btn light'; v.href = `/medias/${m.id}/video.avi`; v.textContent = '⬇ Vidéo'; actions.append(v);
+    }
+    if (m.has_photo) {
+      const ph = document.createElement('a'); ph.className = 'btn light'; ph.href = `/medias/${m.id}/photo.jpg`; ph.download = ''; ph.textContent = '⬇ Photo'; actions.append(ph);
+    }
+    const del = document.createElement('button'); del.className = 'light'; del.textContent = '🗑'; del.title = 'Supprimer';
+    del.onclick = async () => { if (confirm('Supprimer cet enregistrement ?')) { await fetch(`/api/medias/${m.id}/delete`, {method: 'POST'}); load(); } };
+    actions.append(del);
+    info.append(title, meta, actions);
+    card.append(img, info);
+    list.append(card);
+  }
+}
+function debounce() { clearTimeout(timer); timer = setTimeout(load, 300); }
+
+function play(id) { current = id; $('player-dl').href = `/medias/${id}/video.avi`; $('player').style.display = 'flex'; replay(); }
+function replay() { $('player-img').src = `/medias/${current}/lecture.mjpg?t=` + Date.now(); }
+function closePlayer() { $('player').style.display = 'none'; $('player-img').removeAttribute('src'); }
+
+async function manual() {
+  try {
+    const r = await fetch('/api/medias/trigger', {method: 'POST'});
+    const j = await r.json();
+    if (!r.ok) throw Error(j.error || 'Erreur');
+    message(`Enregistrement en cours (${j.seconds} s)…`);
+    setTimeout(() => { message('Enregistré.'); load(); }, (j.seconds + 2) * 1000);
+  } catch (e) { message(e.message, true); }
+}
+
+async function deleteAll() {
+  if (!confirm('Supprimer TOUTES les vidéos et photos ? Cette action est définitive.')) return;
+  const j = await (await fetch('/api/medias/delete-all', {method: 'POST'})).json();
+  message(`${j.deleted} enregistrement(s) supprimé(s).`); load();
+}
+
+function startLive() { $('live').src = '/media/apercu.mjpg?t=' + Date.now(); }
+$('live').onerror = () => setTimeout(startLive, 2000);
+startLive();
+load();
+setInterval(() => { if ($('player').style.display !== 'flex' && !$('q').value) load(); }, 5000);
+</script>
+</body>
+</html>
