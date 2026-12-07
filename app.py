@@ -1349,13 +1349,24 @@ def local_ip():
         return None
 
 
-def open_browser(url):
+def already_running(port):
+    """Une copie de Vision Marathon répond-elle déjà sur ce port ?"""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/status', timeout=3) as r:
+            return 'boot_id' in json.load(r)
+    except Exception:
+        return False
+
+
+def open_browser(url, delay=1.5):
     # Sous Linux sans écran (SSH), ne rien ouvrir : sinon un navigateur texte
     # pourrait prendre le contrôle du terminal.
     if sys.platform.startswith('linux') and not (
             os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
         return
-    threading.Timer(1.5, webbrowser.open, args=(url,)).start()
+    threading.Timer(delay, webbrowser.open, args=(url,)).start()
 
 
 def reader_worker():
@@ -1440,6 +1451,7 @@ def main():
     # Le port d'abord : si l'application tourne déjà, on s'arrête AVANT
     # d'ouvrir le lecteur RFID et les caméras (sinon on les prendrait à l'autre).
     from waitress import create_server            # serveur de production (Windows et Linux)
+    server = None
     for attempt in range(15):
         try:
             server = create_server(app, host=host, port=port, threads=24, ident='VisionMarathon',
@@ -1448,9 +1460,31 @@ def main():
         except OSError:
             # Après un redémarrage depuis la page Réglages, l'ancien processus
             # peut encore tenir le port quelques instants.
-            if not restarted or attempt == 14:
-                raise
+            if restarted and attempt < 14:
+                time.sleep(1)
+                continue
+            break
+    if server is None:
+        if already_running(port):
+            # Une copie de l'application tourne déjà : on l'ouvre au lieu d'afficher une erreur.
+            print(f'Vision Marathon tourne déjà. Ouverture de {url}')
+            open_browser(url, delay=0)
             time.sleep(1)
+            return
+        # Port pris par un autre logiciel : on prend le suivant libre (sans changer les réglages).
+        for other in range(port + 1, port + 20):
+            if other in BROWSER_BLOCKED_PORTS:
+                continue
+            try:
+                server = create_server(app, host=host, port=other, threads=24, ident='VisionMarathon',
+                                       channel_timeout=30)
+            except OSError:
+                continue
+            print(f'Le port {port} est utilisé par un autre logiciel : utilisation du port {other}.')
+            port, url = other, f'http://127.0.0.1:{other}'
+            break
+        if server is None:
+            raise OSError(f'aucun port libre entre {port} et {port + 19}')
 
     connect_db().close()
     threading.Thread(target=reader_worker, daemon=True, name='rfid').start()
@@ -1484,6 +1518,16 @@ def selftest():
     return ok
 
 
+def wait_before_closing():
+    """Sous Windows (double-clic), garder la fenêtre ouverte pour lire le message.
+    Dans un terminal (Linux, Pi), inutile : on rend la main tout de suite."""
+    if config.FROZEN and sys.platform == 'win32':
+        try:
+            input('Appuie sur Entrée pour fermer...')
+        except (KeyboardInterrupt, EOFError):
+            pass
+
+
 if __name__ == '__main__':
     for stream in (sys.stdout, sys.stderr):      # accents sans erreur dans la console Windows
         try:
@@ -1498,14 +1542,11 @@ if __name__ == '__main__':
         pass
     except OSError as exc:
         print(f'\nERREUR : {exc}')
-        print('Le port est peut-être déjà utilisé : l\'application tourne-t-elle déjà ?'
-              f' Sinon, change « port » dans {config.CONFIG_PATH}')
-        if config.FROZEN:
-            input('Appuie sur Entrée pour fermer...')
+        print(f'Change « port » dans {config.CONFIG_PATH}, puis relance.')
+        wait_before_closing()
+        sys.exit(1)
     except Exception:
         import traceback
         traceback.print_exc()
-        if config.FROZEN:                          # garder la fenêtre ouverte pour lire l'erreur
-            input('Appuie sur Entrée pour fermer...')
-        raise
-
+        wait_before_closing()                    # garder la fenêtre ouverte pour lire l'erreur
+        sys.exit(1)
