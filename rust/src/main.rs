@@ -122,6 +122,20 @@ fn selftest() -> bool {
     ok
 }
 
+/// Une copie de Vision Marathon répond-elle déjà sur ce port ?
+fn already_running(port: i64) -> bool {
+    use std::io::{Read, Write};
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port as u16));
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    if s.write_all(b"GET /api/status HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut body = String::new();
+    let _ = s.read_to_string(&mut body);
+    body.contains("\"boot_id\"")
+}
+
 fn open_browser(url: &str) {
     #[cfg(target_os = "linux")]
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
@@ -143,7 +157,7 @@ fn main() {
     journal::start();
     camera::now(); // démarre l'horloge
     let host = { let h = config::get("serveur", "hote"); if h.is_empty() { "127.0.0.1".into() } else { h } };
-    let port = config::get_i64("serveur", "port", 5000);
+    let mut port = config::get_i64("serveur", "port", 5000);
     let restarted = std::env::var("VM_RESTARTED").as_deref() == Ok("1");
     std::env::remove_var("VM_RESTARTED");
 
@@ -163,15 +177,40 @@ fn main() {
     });
     let listener = match listener {
         Ok(l) => l,
+        Err(_) if already_running(port) => {
+            // Une copie tourne déjà : on l'ouvre au lieu d'afficher une erreur.
+            let url = format!("http://127.0.0.1:{port}");
+            println!("Vision Marathon tourne déjà. Ouverture de {url}");
+            let _ = webbrowser::open(&url);
+            std::process::exit(0);
+        }
         Err(e) => {
-            eprintln!("\nERREUR : {e}\nLe port {port} est peut-être déjà utilisé : l'application tourne-t-elle déjà ?\n\
-                       Sinon, change « port » dans {}", config::config_path().display());
-            #[cfg(windows)]
-            {
-                eprintln!("Appuie sur Entrée pour fermer...");
-                let _ = std::io::stdin().read_line(&mut String::new());
+            // Port pris par un autre logiciel : le suivant libre (sans changer les réglages).
+            let free = rt.block_on(async {
+                for other in port + 1..port + 20 {
+                    if web::BROWSER_BLOCKED_PORTS.contains(&other) { continue; }
+                    if let Ok(l) = tokio::net::TcpListener::bind((host.as_str(), other as u16)).await {
+                        return Some((other, l));
+                    }
+                }
+                None
+            });
+            match free {
+                Some((other, l)) => {
+                    println!("Le port {port} est utilisé par un autre logiciel : utilisation du port {other}.");
+                    port = other;
+                    l
+                }
+                None => {
+                    eprintln!("\nERREUR : {e}\nChange « port » dans {}, puis relance.", config::config_path().display());
+                    #[cfg(windows)]
+                    {
+                        eprintln!("Appuie sur Entrée pour fermer...");
+                        let _ = std::io::stdin().read_line(&mut String::new());
+                    }
+                    std::process::exit(1);
+                }
             }
-            std::process::exit(1);
         }
     };
 
